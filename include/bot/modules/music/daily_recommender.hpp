@@ -155,16 +155,16 @@ public:
     virtual std::vector<std::string> build_push_messages(const DailyRecommendationItem& item) = 0;
 
     /**
-     * @brief 构建推送消息的合并转发节点列表 (顺序不变，转发人均为“每日推荐”)
+     * @brief 构建推送消息的合并转发节点列表 (顺序不变，转发人均为“每日推荐”，使用公开服务号 2854196306 以支持自定义昵称)
      * @param item 推荐数据项
      * @param sender_name 发送者昵称 (默认“每日推荐”)
-     * @param sender_uin 发送者 QQ 号 (默认为空，展示机器人自身头像)
+     * @param sender_uin 发送者 QQ 号 (默认 "2854196306")
      * @return std::vector<bot::protocol::ForwardNode> 合并转发节点列表
      */
     virtual std::vector<bot::protocol::ForwardNode> build_push_forward_nodes(
         const DailyRecommendationItem& item,
         const std::string& sender_name = "每日推荐",
-        const std::string& sender_uin = "") {
+        const std::string& sender_uin = "2854196306") {
         auto msgs = build_push_messages(item);
         std::vector<bot::protocol::ForwardNode> nodes;
         for (const auto& msg : msgs) {

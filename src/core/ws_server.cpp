@@ -15,12 +15,14 @@
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
 namespace bot::core {
 
 namespace net = boost::asio;
 namespace beast = boost::beast;
+namespace http = beast::http;
 namespace websocket = beast::websocket;
 using tcp = net::ip::tcp;
 
@@ -72,6 +74,26 @@ public:
         return interceptor_;
     }
 
+    void set_access_token(std::string token) {
+        std::lock_guard<std::mutex> lock(auth_mutex_);
+        access_token_ = std::move(token);
+    }
+
+    std::string get_access_token() const {
+        std::lock_guard<std::mutex> lock(auth_mutex_);
+        return access_token_;
+    }
+
+    void set_connect_handler(ConnectHandler handler) {
+        std::lock_guard<std::mutex> lock(connect_mutex_);
+        connect_handler_ = std::move(handler);
+    }
+
+    ConnectHandler get_connect_handler() const {
+        std::lock_guard<std::mutex> lock(connect_mutex_);
+        return connect_handler_;
+    }
+
     void send(const std::string& message);
 
     std::shared_ptr<MessageChannel> dispatch_channel() const {
@@ -99,6 +121,12 @@ private:
 
     mutable std::mutex interceptor_mutex_;
     MessageInterceptor interceptor_;
+
+    mutable std::mutex auth_mutex_;
+    std::string access_token_;
+
+    mutable std::mutex connect_mutex_;
+    ConnectHandler connect_handler_;
 
     mutable std::mutex sessions_mutex_;
     std::unordered_set<std::shared_ptr<WsSession>> sessions_;
@@ -166,7 +194,7 @@ private:
         // 2. 帧控制回调：监听 WebSocket 底层 ping/pong 状态
         ws_.control_callback([this](websocket::frame_type kind, beast::string_view) {
             if (kind == websocket::frame_type::ping) {
-                // 收到 NapCat 客户端发来的底层 PING，Beast 会自动回复 PONG
+                // 收到 OneBot 客户端 (NeroNet) 发来的底层 PING，Beast 会自动回复 PONG
             } else if (kind == websocket::frame_type::pong) {
                 // 收到客户端对我们 PING 的 PONG 响应，长连接健康
             }
@@ -177,15 +205,89 @@ private:
             res.set(beast::http::field::server, "QQBot-Modern-Cpp/1.0");
         }));
 
-        // 4. 执行异步 WebSocket 握手
-        auto [accept_ec] = co_await ws_.async_accept(net::as_tuple(net::use_awaitable));
+        // 4. 读取 HTTP Upgrade 握手请求，解析 X-Self-ID 并执行可选的 access_token 鉴权
+        beast::flat_buffer handshake_buf;
+        http::request<http::string_body> req;
+        auto [http_ec, http_bytes] = co_await http::async_read(ws_.next_layer(), handshake_buf, req, net::as_tuple(net::use_awaitable));
+        if (http_ec) {
+            std::cerr << "[WsSession] HTTP upgrade read error from " << client_id_ << ": " << http_ec.message() << std::endl;
+            cleanup();
+            co_return;
+        }
+
+        // 4.1 校验可选的 OneBot 11 access_token (支持 Authorization: Bearer/Token <t> 及 ?access_token=<t>)
+        std::string expected_token;
+        if (auto server = server_.lock()) {
+            expected_token = server->get_access_token();
+        }
+        if (!expected_token.empty()) {
+            std::string provided;
+            auto auth_it = req.find(http::field::authorization);
+            if (auth_it != req.end()) {
+                std::string auth_val(auth_it->value());
+                if (auth_val.rfind("Bearer ", 0) == 0) {
+                    provided = auth_val.substr(7);
+                } else if (auth_val.rfind("Token ", 0) == 0) {
+                    provided = auth_val.substr(6);
+                } else {
+                    provided = auth_val;
+                }
+            }
+            if (provided.empty()) {
+                std::string target(req.target());
+                auto qpos = target.find("access_token=");
+                if (qpos != std::string::npos) {
+                    auto start = qpos + 13;
+                    auto end = target.find('&', start);
+                    provided = target.substr(start, end == std::string::npos ? std::string::npos : end - start);
+                }
+            }
+            if (provided != expected_token) {
+                std::cerr << "[WsSession] Unauthorized connection rejected from " << client_id_ << std::endl;
+                http::response<http::string_body> res{http::status::unauthorized, req.version()};
+                res.set(http::field::server, "QQBot-Modern-Cpp/1.0");
+                res.set(http::field::content_type, "text/plain");
+                res.body() = "Unauthorized";
+                res.prepare_payload();
+                co_await http::async_write(ws_.next_layer(), res, net::as_tuple(net::use_awaitable));
+                cleanup();
+                co_return;
+            }
+        }
+
+        // 4.2 提取 NeroNet / OneBot 11 握手头中的 X-Self-ID
+        int64_t handshake_self_id = 0;
+        auto self_it = req.find("X-Self-ID");
+        if (self_it != req.end()) {
+            try {
+                handshake_self_id = std::stoll(std::string(self_it->value()));
+            } catch (...) {
+                handshake_self_id = 0;
+            }
+        }
+
+        // 4.3 执行异步 WebSocket 握手
+        auto [accept_ec] = co_await ws_.async_accept(req, net::as_tuple(net::use_awaitable));
         if (accept_ec) {
             std::cerr << "[WsSession] Handshake error from " << client_id_ << ": " << accept_ec.message() << std::endl;
             cleanup();
             co_return;
         }
 
-        std::cout << "[WsSession] NapCat client connected successfully! [" << client_id_ << "]" << std::endl;
+        std::cout << "[WsSession] NeroNet (OneBot 11) client connected successfully! [" << client_id_ << "]"
+                  << (handshake_self_id > 0 ? (" X-Self-ID=" + std::to_string(handshake_self_id)) : "")
+                  << std::endl;
+
+        if (auto server = server_.lock()) {
+            auto on_connect = server->get_connect_handler();
+            if (on_connect) {
+                try {
+                    on_connect(handshake_self_id, client_id_);
+                } catch (const std::exception& e) {
+                    std::cerr << "[WsSession] ConnectHandler exception: " << e.what() << std::endl;
+                }
+            }
+        }
 
         // 5. 启动并发写协程
         net::co_spawn(ws_.get_executor(), writer_task(), net::detached);
@@ -353,7 +455,7 @@ net::awaitable<void> WsServerImpl::run() {
     }
 
     std::cout << "[WsServer] Listening on " << host_ << ":" << port_
-              << " (Awaiting NapCatQQ reverse WebSocket connections)..." << std::endl;
+              << " (Awaiting NeroNet / OneBot 11 reverse WebSocket connections)..." << std::endl;
 
     while (is_running_) {
         auto [accept_ec, socket] = co_await acceptor_->async_accept(net::as_tuple(net::use_awaitable));
@@ -419,6 +521,14 @@ void WsServer::set_message_handler(MessageHandler handler) {
 
 void WsServer::set_message_interceptor(MessageInterceptor interceptor) {
     impl_->set_message_interceptor(std::move(interceptor));
+}
+
+void WsServer::set_access_token(std::string token) {
+    impl_->set_access_token(std::move(token));
+}
+
+void WsServer::set_connect_handler(ConnectHandler handler) {
+    impl_->set_connect_handler(std::move(handler));
 }
 
 void WsServer::send(std::string message) {

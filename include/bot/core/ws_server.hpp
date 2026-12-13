@@ -1,8 +1,8 @@
 /**
  * @file ws_server.hpp
  * @brief 基于 Boost.Beast 与 C++20 协程的高性能异步 WebSocket 服务端定义
- * @details 负责监听 NapCat (OneBot 11 协议客户端) 的反向 WebSocket 连接，
- *          提供基于 Boost.Asio Channel 的协程报文分发、RPC 前置拦截与多会话广播能力。
+ * @details 负责监听 NeroNet (OneBot 11 协议客户端) 的反向 WebSocket 连接，
+ *          提供基于 Boost.Asio Channel 的协程报文分发、RPC 前置拦截、鉴权校验与多会话广播能力。
  */
 
 #pragma once
@@ -35,6 +35,11 @@ using MessageHandler = std::function<void(std::string)>;
  *          无需再推入通道广播，从而避免事件污染。
  */
 using MessageInterceptor = std::function<bool(const std::string&)>;
+
+/**
+ * @brief 客户端握手成功回调类型定义 (传入从 X-Self-ID 提取的机器人 QQ 号与客户端地址)
+ */
+using ConnectHandler = std::function<void(int64_t self_id, const std::string& client_id)>;
 
 class WsServerImpl;
 
@@ -97,6 +102,18 @@ public:
      * @param interceptor 拦截器函数
      */
     void set_message_interceptor(MessageInterceptor interceptor);
+
+    /**
+     * @brief 设置反向 WebSocket 连接鉴权访问令牌 (OneBot 11 access_token)
+     * @param token 访问令牌，为空时不做鉴权校验
+     */
+    void set_access_token(std::string token);
+
+    /**
+     * @brief 设置客户端连接成功回调 (自动提取握手头中的 X-Self-ID)
+     * @param handler 连接成功回调
+     */
+    void set_connect_handler(ConnectHandler handler);
 
     /**
      * @brief 向已连接的客户端发送文本报文 (如 OneBot 11 API 请求)

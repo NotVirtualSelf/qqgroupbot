@@ -455,20 +455,11 @@ std::string MusicModule::get_bot_uin() const {
 std::vector<bot::protocol::ForwardNode> MusicModule::build_album_forward_nodes(const AlbumDetail& album, const std::string& bot_uin) {
     std::vector<bot::protocol::ForwardNode> nodes;
 
-    // 只有一首单曲时：判定为新单曲卡片
+    // 只有一首单曲时：判定为新单曲卡片 (顺序：单曲 -> 创作者 -> 基本信息 -> 封面)
     if (album.tracks.size() == 1) {
         const auto& track = album.tracks[0];
 
-        // 1. 封面：（封面）
-        {
-            bot::protocol::ForwardNode node;
-            node.data.name = "封面";
-            node.data.uin = bot_uin;
-            node.data.content = !album.pic_url.empty() ? ("[CQ:image,file=" + album.pic_url + "]") : "（暂无封面）";
-            nodes.push_back(std::move(node));
-        }
-
-        // 2. 单曲：「歌曲名」
+        // 1. 单曲：「歌曲名」
         {
             bot::protocol::ForwardNode node;
             node.data.name = "单曲";
@@ -478,7 +469,7 @@ std::vector<bot::protocol::ForwardNode> MusicModule::build_album_forward_nodes(c
             nodes.push_back(std::move(node));
         }
 
-        // 3. 创作者：「所有艺术家」
+        // 2. 创作者：「所有艺术家」
         {
             bot::protocol::ForwardNode node;
             node.data.name = "创作者";
@@ -488,7 +479,7 @@ std::vector<bot::protocol::ForwardNode> MusicModule::build_album_forward_nodes(c
             nodes.push_back(std::move(node));
         }
 
-        // 4. 基本信息：「单曲时长」
+        // 3. 基本信息：「单曲时长」
         {
             bot::protocol::ForwardNode node;
             node.data.name = "基本信息";
@@ -497,20 +488,20 @@ std::vector<bot::protocol::ForwardNode> MusicModule::build_album_forward_nodes(c
             nodes.push_back(std::move(node));
         }
 
+        // 4. 封面：（封面）
+        {
+            bot::protocol::ForwardNode node;
+            node.data.name = "封面";
+            node.data.uin = bot_uin;
+            node.data.content = !album.pic_url.empty() ? ("[CQ:image,file=" + album.pic_url + "]") : "（暂无封面）";
+            nodes.push_back(std::move(node));
+        }
+
         return nodes;
     }
 
-    // 多首曲目时：判定为新专辑卡片
-    // 1. 封面
-    {
-        bot::protocol::ForwardNode node;
-        node.data.name = "封面";
-        node.data.uin = bot_uin;
-        node.data.content = !album.pic_url.empty() ? ("[CQ:image,file=" + album.pic_url + "]") : "（暂无封面）";
-        nodes.push_back(std::move(node));
-    }
-
-    // 2. 专辑
+    // 多首曲目时：判定为新专辑卡片 (顺序：专辑 -> 创作者 -> 基本信息 -> 封面 -> 曲目列表)
+    // 1. 专辑
     {
         bot::protocol::ForwardNode node;
         node.data.name = "专辑";
@@ -519,7 +510,7 @@ std::vector<bot::protocol::ForwardNode> MusicModule::build_album_forward_nodes(c
         nodes.push_back(std::move(node));
     }
 
-    // 3. 创作者
+    // 2. 创作者
     {
         bot::protocol::ForwardNode node;
         node.data.name = "创作者";
@@ -528,12 +519,21 @@ std::vector<bot::protocol::ForwardNode> MusicModule::build_album_forward_nodes(c
         nodes.push_back(std::move(node));
     }
 
-    // 4. 基本信息
+    // 3. 基本信息
     {
         bot::protocol::ForwardNode node;
         node.data.name = "基本信息";
         node.data.uin = bot_uin;
         node.data.content = "「" + std::to_string(album.tracks.size()) + "首 · " + format_total_duration(album.total_duration_ms) + "」";
+        nodes.push_back(std::move(node));
+    }
+
+    // 4. 封面
+    {
+        bot::protocol::ForwardNode node;
+        node.data.name = "封面";
+        node.data.uin = bot_uin;
+        node.data.content = !album.pic_url.empty() ? ("[CQ:image,file=" + album.pic_url + "]") : "（暂无封面）";
         nodes.push_back(std::move(node));
     }
 
@@ -667,14 +667,16 @@ void MusicModule::check_new_albums_once(int64_t target_group) {
                 ? ("关注的艺术家【" + artist.artist_name + "】在【" + platform_display + "】发布了新单曲！")
                 : ("关注的艺术家【" + artist.artist_name + "】在【" + platform_display + "】发布了新专辑！");
 
-            // 2. 构造合并转发卡片节点
-            auto forward_nodes = build_album_forward_nodes(detail, get_bot_uin());
+            // 2. 构造合并转发卡片节点 (使用 2854196306 支持自定义昵称)
+            auto forward_nodes = build_album_forward_nodes(detail, "2854196306");
 
-            // 3. 构造平台音乐分享 CQ 码
+            // 3. 构造平台音乐分享 CQ 码及 NeroNet 未配置 musicSignUrl 时的纯文本链接降级
             std::string share_msg;
+            std::string fallback_share_text;
             if (is_qq) {
                 if (detail.tracks.size() == 1) {
                     share_msg = "[CQ:music,type=qq,id=" + std::to_string(detail.tracks[0].id) + "]";
+                    fallback_share_text = "🎵 QQ音乐：https://y.qq.com/n/ryqq/songDetail/" + std::to_string(detail.tracks[0].id);
                 } else {
                     std::string album_link = !detail.album_mid.empty()
                         ? ("https://y.qq.com/n/ryqq/albumDetail/" + detail.album_mid)
@@ -685,10 +687,12 @@ void MusicModule::check_new_albums_once(int64_t target_group) {
                         + ",content=" + escape_cq(detail.artist_name)
                         + (!detail.pic_url.empty() ? (",image=" + escape_cq(detail.pic_url)) : "")
                         + "]";
+                    fallback_share_text = "💿 QQ音乐专辑「" + detail.name + "」：" + album_link;
                 }
             } else {
                 if (detail.tracks.size() == 1) {
                     share_msg = "[CQ:music,type=163,id=" + std::to_string(detail.tracks[0].id) + "]";
+                    fallback_share_text = "🎵 网易云音乐：https://music.163.com/#/song?id=" + std::to_string(detail.tracks[0].id);
                 } else {
                     std::string audio_url = !detail.tracks.empty()
                         ? ("https://music.163.com/song/media/outer/url?id=" + std::to_string(detail.tracks[0].id) + ".mp3")
@@ -699,6 +703,7 @@ void MusicModule::check_new_albums_once(int64_t target_group) {
                         + ",content=" + escape_cq(detail.artist_name)
                         + (!detail.pic_url.empty() ? (",image=" + escape_cq(detail.pic_url)) : "")
                         + "]";
+                    fallback_share_text = "💿 网易云音乐专辑「" + detail.name + "」：https://music.163.com/#/album?id=" + std::to_string(detail.id);
                 }
             }
 
@@ -707,7 +712,8 @@ void MusicModule::check_new_albums_once(int64_t target_group) {
                     .gid = gid,
                     .intro_text = intro_text,
                     .forward_nodes = forward_nodes,
-                    .share_msg = share_msg
+                    .share_msg = share_msg,
+                    .fallback_share_text = fallback_share_text
                 });
             }
         }
@@ -757,9 +763,18 @@ void MusicModule::dispatch_push_queue(std::vector<AlbumPushItem> queue, size_t i
     rpc_client_.send_group_forward_msg(item.gid, item.forward_nodes,
         [this, item, advance_to_next](bot::protocol::SendGroupMsgResult result) mutable {
             auto on_forward_completed = [this, item, advance_to_next]() mutable {
-                // 3. 合并转发卡片发送完毕后，发送平台音乐分享卡片
+                // 3. 合并转发卡片发送完毕后，发送平台音乐分享卡片；若协议端未配置 musicSignUrl 等原因拒发，自动降级为链接
                 rpc_client_.send_group_msg(item.gid, item.share_msg,
-                    [advance_to_next](bot::protocol::SendGroupMsgResult) mutable {
+                    [this, item, advance_to_next](bot::protocol::SendGroupMsgResult share_res) mutable {
+                        if (!share_res.success && !item.fallback_share_text.empty()) {
+                            std::cerr << "[MusicModule] Failed to send music share card (" << share_res.error_message
+                                      << "); falling back to share link." << std::endl;
+                            rpc_client_.send_group_msg(item.gid, item.fallback_share_text,
+                                [advance_to_next](bot::protocol::SendGroupMsgResult) mutable {
+                                    advance_to_next();
+                                });
+                            return;
+                        }
                         // 4. 当前新歌全部内容(前置文本+转发卡片+音乐分享)全部发送完毕后，才触发推送下一个！
                         advance_to_next();
                     });
@@ -1146,25 +1161,15 @@ bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& e
             pending_selections_[event.group_id] = std::move(pending);
         }
 
-        // 构造合并转发卡片节点
-        std::string platform_display = get_platform_full_name(platform);
+        // 构造合并转发卡片节点 (仅包含候选艺术家 #1 ~ #N)
         std::vector<bot::protocol::ForwardNode> forward_nodes;
 
-        // 节点 1：标题头
-        {
-            bot::protocol::ForwardNode title_node;
-            title_node.data.name = "音乐搜索助手";
-            title_node.data.uin = get_bot_uin();
-            title_node.data.content = "🔍【" + platform_display + "】搜索结果：";
-            forward_nodes.push_back(std::move(title_node));
-        }
-
-        // 节点 2 ~ N+1：各候选艺术家的详细图文信息 (艺术家名字 (ID) -> 艺术家图片 -> 相关音乐)
+        // 各候选艺术家的详细图文信息 (艺术家名字 (ID) -> 艺术家图片 -> 相关音乐)
         for (size_t i = 0; i < candidates.size(); ++i) {
             const auto& cand = candidates[i];
             bot::protocol::ForwardNode node;
             node.data.name = "候选艺术家 #" + std::to_string(i + 1);
-            node.data.uin = get_bot_uin();
+            node.data.uin = "2854196306";
 
             std::ostringstream node_oss;
             node_oss << cand.name << " (ID: " << cand.id << ")";
@@ -1336,21 +1341,12 @@ bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& e
 
         std::vector<bot::protocol::ForwardNode> forward_nodes;
 
-        // 节点 1：标题头
-        {
-            bot::protocol::ForwardNode title_node;
-            title_node.data.name = "音乐搜索助手";
-            title_node.data.uin = get_bot_uin();
-            title_node.data.content = "🔍 发现多个同名艺术家，请选择要取关的项：";
-            forward_nodes.push_back(std::move(title_node));
-        }
-
-        // 节点 2 ~ N+1：各候选艺术家的详细图文信息 (与关注卡片格式完全一致)
+        // 各候选艺术家的详细图文信息 (与关注卡片格式完全一致，仅包含候选艺术家 #1 ~ #N)
         for (size_t i = 0; i < candidates.size(); ++i) {
             const auto& cand = candidates[i];
             bot::protocol::ForwardNode node;
             node.data.name = "候选艺术家 #" + std::to_string(i + 1);
-            node.data.uin = get_bot_uin();
+            node.data.uin = "2854196306";
 
             std::ostringstream node_oss;
             node_oss << cand.name << " (ID: " << cand.id << ")";
@@ -1423,7 +1419,7 @@ bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& e
         for (size_t p = 0; p < total_pages; ++p) {
             bot::protocol::ForwardNode page_node;
             page_node.data.name = (total_pages == 1) ? "关注列表" : ("关注列表页 #" + std::to_string(p + 1));
-            page_node.data.uin = get_bot_uin();
+            page_node.data.uin = "2854196306";
 
             std::ostringstream page_oss;
             size_t start_idx = p * page_size;

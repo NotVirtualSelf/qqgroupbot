@@ -1,7 +1,7 @@
 # QQ Bot (C++ with Boost.Asio & Boost.Beast & Glaze)
 
 基于 C++23、Clang、Conan 2、Boost.Asio + Boost.Beast、**Glaze** 与 **SQLite3 + libcurl** 的现代化 QQ 音乐机器人工程。  
-协议端使用 **NapCatQQ**（OneBot 11 协议标准），通过 Docker 容器化运行。
+协议端使用 **NeroNet**（[RinkaSK/NeroNet](https://github.com/RinkaSK/NeroNet)，OneBot 11 协议标准），通过 Docker 容器化运行。
 
 ---
 
@@ -41,18 +41,18 @@
 
 ## 🛠️ 项目环境
 
-- **编译器**：Clang 23+ (`clang` / `clang++`)
+- **编译器**：Clang 23.1.7 (`clang` / `clang++`)
 - **C++ 标准**：C++23 (`202302L`)
 - **包管理器**：Conan 2.x
 - **核心依赖**：
-  - `boost/1.86.0`（Asio 异步网络通信、Beast HTTP/WebSocket、UUID）
-  - `openssl/3.3.2`（HTTPS / WSS 安全连接）
-  - `glaze/8.4.0`（极致性能的现代 C++ JSON 序列化/反序列化库）
-  - `sqlite3/3.47.2`（轻量级本地关系型数据库，存储艺术家订阅、推送记录与配置）
-  - `libcurl`（高性能 HTTP 客户端，调用音乐平台 API）
-  - `qrencode`（本地系统二维码生成工具）
-- **构建系统**：CMake 3.20+ 与 CMakePresets
-- **协议端**：NapCatQQ (`mlikiowa/napcat-docker`)
+  - `boost/1.86.0`（Asio 异步网络通信、Beast HTTP/WebSocket、UUID，Conan 托管）
+  - `glaze/8.4.0`（极致性能的现代 C++ JSON 序列化/反序列化库，Conan 托管）
+  - `sqlite3/3.47.2`（轻量级本地关系型数据库，存储艺术家订阅、推送记录与配置，Conan 托管）
+  - `OpenSSL 4.1.1`（系统 OpenSSL，与系统 `libcurl` 同源，用于 HTTPS / 网易云加密）
+  - `libcurl 8.24.0`（高性能 HTTP 客户端，调用音乐平台 API）
+  - `qrencode 4.1.1`（本地系统二维码生成工具）
+- **构建系统**：CMake 4.5.1（要求 3.20+）与 CMakePresets
+- **协议端**：NeroNet v2.3.0 (`RinkaSK/NeroNet`，本地 Docker 构建)
 
 ---
 
@@ -97,9 +97,14 @@ qq-bot/
 │   │       └── music_module.cpp        # 指令处理、私聊会话管理与定时轮询广播实现
 │   └── main.cpp                        # 机器人主入口、事件消费流水线与模块装配
 ├── tests/
-│   └── test_music.cpp                  # 覆盖 8 大核心维度的完备单元测试与集成测试
-├── docker-compose.yml                  # NapCatQQ 容器化配置
-├── napcat/                             # NapCat 配置与 QQ 登录凭据 (git 忽略)
+│   └── test_music.cpp                  # 覆盖 13 大核心维度的完备单元测试与集成测试
+├── docker/
+│   └── neronet/
+│       ├── Dockerfile                  # NeroNet v2.3.0 + 内置 Linux QQ 本地镜像构建文件
+│       ├── neronet-entrypoint.sh       # 容器入口脚本 (Xvfb / VNC / NeroNet 启动与优雅退出)
+│       └── neronet-login-qr.sh         # 终端扫码登录辅助脚本
+├── docker-compose.yml                  # NeroNet 容器化编排配置
+├── neronet/                            # NeroNet 配置、消息库与 QQ 登录凭据 (git 忽略)
 └── build/                              # 编译产物 (git 忽略)
 ```
 
@@ -287,131 +292,153 @@ cmake --build --preset conan-release
 
 ### 2. 执行全量单元测试
 
-工程集成了覆盖 12 大业务维度（订阅去重、防错消歧、封面静默更新、专辑轮询与严格逐个推送、QQ 音乐集成、日推与表情回应闭环及重置、管理员白名单与扫码登录、跨群多账号与账号共享、日推时间动态配置与跨日周期、群日推管理员权限控制与线性探测槽位分配及上限回滚机制、扩充点赞表情与精选差评表情回应）的完整测试套件：
+工程集成了覆盖 13 大业务维度（订阅去重、防错消歧、封面静默更新、专辑轮询与严格逐个推送、QQ 音乐集成、日推与表情回应闭环及重置、管理员白名单与扫码登录、跨群多账号与账号共享、日推时间动态配置与跨日周期、群日推管理员权限控制与线性探测槽位分配及上限回滚机制、扩充点赞表情与精选差评表情回应、NeroNet 协议兼容性与音乐卡片降级）的完整测试套件：
 
 ```bash
 ./build/Release/test_music
 ```
 
-### 3. 启动 NapCat 协议端
+### 3. Docker 构建与启动 NeroNet 协议端
+
+#### 3.1 架构与镜像设计说明
+
+本项目通过 [docker/neronet/Dockerfile](file:///home/virtualself/Projects/qq-bot/docker/neronet/Dockerfile) 与 [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml) 在本地构建 `ubuntu:24.04` 容器镜像运行 NeroNet，具备以下设计考量：
+
+- **跨发行版完全隔离**：无论宿主机是 Arch Linux、Debian 还是 Ubuntu，容器内部均使用独立的 `ubuntu:24.04` 用户态环境，不受宿主机滚动更新影响；
+- **本地构建规避拉取限制**：构建时直接从 GitHub Releases 下载官方 `NeroNet-2.3.0-linux-<arch>-with-node.tar.gz` 并自动校验完整性，规避 `ghcr.io` 匿名拉取 `denied` 问题；
+- **内置官方 Linux QQ 规避 Btrfs 冲突**：构建时将官方 Linux QQ（`linuxqq_3.2.36-55539`）直接安装至镜像内 `/opt/QQ`（而非挂载卷 `/data/qq`），彻底避免宿主机使用 **Btrfs** 文件系统时 `stat()` 与 `/proc/<pid>/maps` 设备号不一致导致的 `NERONET_MODULE_MAPPING_MISMATCH` 错误；
+- **数据与程序分离**：宿主机 `./neronet` 挂载至容器 `/data`，仅持久化 NeroNet 配置（`bot/`）、QQ 登录态（`home/`）与运行日志，重建镜像后登录态自动保留。
+
+#### 3.2 首次构建并启动
 
 ```bash
-docker compose up -d
+# 1. 预先创建数据目录，确保属主为当前用户 (uid=1000)，避免容器内写入权限不足
+mkdir -p neronet
+
+# 2. 首次构建镜像并后台启动容器（首次需下载基础依赖与 Linux QQ，耗时约数分钟）
+docker compose up -d --build
 ```
+
+#### 3.3 日常启停与资源控制
+
+首次构建完成后，**日常启停不需要再加 `--build`**（仅在修改 [docker/neronet/Dockerfile](file:///home/virtualself/Projects/qq-bot/docker/neronet/Dockerfile) 或升级版本时需要重新构建）：
+
+```bash
+docker compose up -d      # 启动（若容器已存在则直接拉起）
+docker compose start      # 启动已停止的容器
+docker compose stop       # 优雅停止（会先停止 NeroNet 再正常退出 QQ）
+docker compose restart    # 重启容器
+```
+
+- **关闭开机自启**：若不希望容器随 Docker 后台常驻（内存占用约 400 ~ 700 MB），可将 [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml) 中的 `restart: unless-stopped` 改为 `restart: "no"`。
+- **关闭 VNC 省资源**：完成 QQ 登录并确认自动登录生效后，可在 [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml) 中取消注释 `NERONET_VNC=0` 并移除 `5900` 端口映射，再执行 `docker compose up -d`。
 
 ---
 
-### 4. 机器人账号登录与网络配置指南（NapCat WebUI）
+### 4. QQ 扫码登录与 OneBot 11 配置完整流程
 
-NapCatQQ 容器化运行作为 OneBot 11 协议端，通过 WebUI 控制台提供直观的账号管理与网络连接配置。
+#### 4.1 端口说明与通信方向
 
-#### 4.1 端口说明与确认
-
-整个系统涉及两个关键端口，它们的用途与确认方式如下：
-
-| 端口号 | 监听方 | 访问/连接方向 | 作用说明 | 确认与查看方式 |
+| 端口号 | 监听方 | 访问 / 连接方向 | 作用说明 | 确认方式 |
 | :--- | :--- | :--- | :--- | :--- |
-| **6099** | NapCat WebUI（容器内部） | 浏览器 $\to$ 容器 `6099` | 网页端管理后台，用于扫码登录 QQ、管理网络配置 | 检查 [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml) 中的 `ports: - "6099:6099"` 以及 [webui.json](file:///home/virtualself/Projects/qq-bot/napcat/config/webui.json) 中的 `"port": 6099` |
-| **3001** | C++ 机器人（宿主机） | NapCat 容器 $\to$ 宿主机 `3001` | WebSocket 服务端，负责接收 QQ 消息事件并发送指令响应 | 源码 [src/main.cpp](file:///home/virtualself/Projects/qq-bot/src/main.cpp#L188) 中 `bot::core::WsServer server(ioc, 3001, "0.0.0.0");`。启动后可通过 `ss -tlnp \| grep 3001` 确认监听 |
+| **5099** | NeroNet WebUI（容器内） | 浏览器 $\to$ 容器 `5099` | 管理后台：查看状态、配置 OneBot 反向 WS、动作权限与日志 | [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml) 映射 `127.0.0.1:5099:5099` |
+| **5900** | NeroNet VNC（容器内，可选） | VNC 客户端 $\to$ 容器 `5900` | 图形界面扫码登录 QQ（已登录后可通过 `NERONET_VNC=0` 关闭） | 密码查看：`docker exec neronet cat /data/vnc-password.txt` |
+| **3001** | C++ 机器人（宿主机） | NeroNet 容器 $\to$ 宿主机 `3001` | OneBot 11 反向 WebSocket 服务端，收发事件与 API 响应 | [src/main.cpp](file:///home/virtualself/Projects/qq-bot/src/main.cpp) 默认监听 `0.0.0.0:3001`（可用 `BOT_WS_PORT` 覆盖） |
 
 > [!NOTE]
-> **关于 `host.docker.internal`**：由于 NapCat 运行在 Docker 容器内，无法直接通过 `localhost` 访问宿主机上的服务。我们在 [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml#L15-L16) 中配置了 `extra_hosts: "host.docker.internal:host-gateway"`，因此容器内填写的连接地址必须为 `ws://host.docker.internal:3001`。
+> **关于 `host.docker.internal` 与 `3001` 端口**：[docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml) 已配置 `extra_hosts: "host.docker.internal:host-gateway"`，且**刻意不映射容器内部的 `3001` 端口**以防与宿主机 C++ 机器人端口冲突。容器内的 NeroNet 连接宿主机时，URL 必须填写 `ws://host.docker.internal:3001`。
 
-#### 4.2 查看 WebUI 访问 Token
+#### 4.2 扫码登录机器人 QQ 账号
 
-访问 NapCat WebUI 管理后台需要身份验证 Token。你可以通过以下任一方式获取：
-
-- **方式一（直接查看配置文件，推荐）**：
-  打开持久化配置文件 [napcat/config/webui.json](file:///home/virtualself/Projects/qq-bot/napcat/config/webui.json)，查看 `"token"` 字段的值：
-  ```bash
-  grep '"token"' napcat/config/webui.json
-  # 输出示例："token": "2e9c317e3022"
-  ```
-- **方式二（查看 Docker 容器日志）**：
-  容器启动时会在控制台打印登录 Token 与登录链接：
-  ```bash
-  docker logs napcat | grep -i token
-  ```
-
-#### 4.3 访问 WebUI 并扫码登录 QQ 账号
-
-1. **登录 WebUI 网站**：
-   - 本机浏览器访问：[http://localhost:6099/webui](http://localhost:6099/webui)（或 [http://127.0.0.1:6099/webui](http://127.0.0.1:6099/webui)）
-   - 远程服务器访问：`http://<服务器公网IP>:6099/webui`
-2. **输入身份凭证**：
-   - 在弹出的登录页面中输入 4.2 节获取的 **Token**，点击登录进入 NapCat 管理面板。
-3. **扫码登录 QQ 账号**：
-   - 进入「账号管理」或首页账号列表。
-   - 若已有预设账号（如 [docker-compose.yml](file:///home/virtualself/Projects/qq-bot/docker-compose.yml#L9) 中指定的 `ACCOUNT`），直接点击该账号卡片右侧的 **扫码登录** 或 **二维码** 图标；
-   - 若添加新账号，点击 **添加账号**，输入新 QQ 号后发起扫码；
-   - 使用手机 QQ 扫描网页上弹出的二维码，并在手机端点击确认登录。
-4. **备用命令行扫码方式**：
-   若不方便使用浏览器，也可以在终端直接查看二维码：
+1. **方式一：终端直接扫码（推荐）**
    ```bash
-   docker logs -f napcat
+   docker exec -it neronet neronet-login-qr
    ```
-   若终端字体错位导致无法扫码，复制日志中输出的 `二维码解码URL: https://txz.qq.com/...` 至浏览器或在线二维码生成工具中生成图片扫码即可。
+   - 手机 QQ 切换至机器人账号扫码（或截图后“扫一扫 → 相册”）；
+   - **务必在手机端勾选「下次登录无需手机确认」** 后确认登录；
+   - 脚本会自动勾选桌面端的“自动登录”，以后重启容器无需再次扫码。
+2. **方式二：VNC 图形界面登录**
+   - 查看 VNC 密码：`docker exec neronet cat /data/vnc-password.txt`
+   - 用 VNC 客户端连接 `127.0.0.1:5900`，在 QQ 窗口中**先勾选「自动登录」**再扫码登录。
+3. **验证 NeroNet 已就绪**
+   ```bash
+   docker exec neronet curl -sS http://127.0.0.1:5100/
+   ```
+   返回 JSON 中包含 `"ready":true,"nativeConnected":true,"accountBound":true` 即表示 QQ 已成功登录且 NeroNet 已完全就绪。
 
-#### 4.4 新建与检查 OneBot 11 网络配置（WebSocket Client）
+#### 4.3 访问 NeroNet WebUI 管理后台
 
-登录 QQ 账号后，必须确保 NapCat 将消息推送到宿主机运行的 C++ 机器人：
+1. 获取初始登录密码（首次修改密码后该文件会自动删除）：
+   ```bash
+   docker exec neronet cat /data/bot/webui-initial-password.txt
+   ```
+2. 本机浏览器打开 [http://127.0.0.1:5099](http://127.0.0.1:5099)（远程服务器请通过 SSH 本地端口转发 `5099 -> 127.0.0.1:5099` 访问，**切勿**将 `5099` 直接暴露到公网）。
+3. 使用初始密码登录，确认使用须知并按提示设置新管理密码。
 
-##### 途径 A：通过 WebUI 可视化新建网络配置
-1. 在 NapCat WebUI 左侧导航栏点击 **「网络配置」**。
-2. 找到当前已登录的 QQ 账号，点击 **「新建网络配置」** / **「添加配置」**。
-3. 选择配置类型：**WebSocket 客户端 (WebSocket Client)**。
-4. 填写网络参数：
-   - **配置名称**：`bot`（或自定义）
-   - **URL / 连接地址**：`ws://host.docker.internal:3001`
-   - **消息格式 (Message Post Format)**：选择 `array`（C++ 机器人端基于 Glaze 解析消息链，要求必须为 `array`）
-   - **启用连接 (Enable)**：勾选开启
-   - **心跳间隔 (Heart Interval)**：`5000` ms
-   - **重连间隔 (Reconnect Interval)**：`3000` ms
-5. 点击 **保存并应用**。
+#### 4.4 配置 OneBot 11 反向 WebSocket（`wsClients`）
 
-##### 途径 B：通过本地 JSON 配置文件自动生效
-NapCat 在启动时会自动加载挂载目录下的 `napcat/config/onebot11_<QQ号>.json`。对于新账号，可直接基于模板复制：
-```bash
-cp napcat/config/onebot11_3809397604.json napcat/config/onebot11_<新QQ号>.json
-```
-标准配置模板 [onebot11_3809397604.json](file:///home/virtualself/Projects/qq-bot/napcat/config/onebot11_3809397604.json) 内容如下：
+登录 QQ 并进入 WebUI 后，配置 NeroNet 主动连接宿主机上的 C++ 机器人：
+
+##### 途径 A：通过 NeroNet WebUI 可视化配置（推荐）
+1. 在左侧导航栏进入 **「OneBot 配置」**。
+2. 在 **反向 WebSocket (`wsClients`)** 区域新增一条连接：
+
+   | 配置项 | 推荐填写值 | 说明 |
+   | :--- | :--- | :--- |
+   | **名称 (`name`)** | `qq-bot` | 任意可读名称 |
+   | **URL (`url`)** | `ws://host.docker.internal:3001` | 指向宿主机 C++ 机器人的反向 WS 地址 |
+   | **角色 (`role`)** | `Universal` | 同时承载事件推送与 API 调用 |
+   | **消息格式 (`messageFormat`)** | `array` | 标准 OneBot 11 消息段数组格式 |
+   | **上报自身消息 (`reportSelfMessage`)** | 关闭 (`false`) | 避免机器人循环触发自己发出的消息 |
+   | **重连间隔 (`reconnectIntervalMs`)** | `3000` | 断线后每 3 秒自动重连 |
+   | **访问令牌 (`accessToken`)** | 留空或自定义强令牌 | 若填写令牌，启动 `qq_bot` 时需通过 `ONEBOT_ACCESS_TOKEN` 传入相同值 |
+
+3. 点击 **保存** 使配置生效。
+
+##### 途径 B：直接编辑本地配置文件
+配置文件路径为 `./neronet/bot/config/onebot_<机器人QQ号>.json`，在 `networks.wsClients` 数组中加入：
 ```json
 {
-  "network": {
-    "httpServers": [],
-    "httpSseServers": [],
-    "httpClients": [],
-    "websocketServers": [],
-    "websocketClients": [
-      {
-        "enable": true,
-        "name": "bot",
-        "url": "ws://host.docker.internal:3001",
-        "reportSelfMessage": false,
-        "messagePostFormat": "array",
-        "token": "",
-        "debug": false,
-        "heartInterval": 5000,
-        "reconnectInterval": 3000,
-        "verifyCertificate": true
-      }
-    ]
-  }
+  "name": "qq-bot",
+  "url": "ws://host.docker.internal:3001",
+  "role": "Universal",
+  "messageFormat": "array",
+  "reportSelfMessage": false,
+  "reconnectIntervalMs": 3000
 }
 ```
+若启用了鉴权，在该对象中添加 `"accessToken": "<你的令牌>"`，并在启动 C++ 机器人前设置环境变量 `export ONEBOT_ACCESS_TOKEN="<你的令牌>"`。
 
-#### 4.5 账号掉线重登与异常排查
+#### 4.5 可选：音乐卡片签名服务（`musicSignUrl`）
 
-1. **账号提示掉线**：
-   - 访问 WebUI（[http://localhost:6099/webui](http://localhost:6099/webui)），在账号列表点击重新扫码即可；
-   - 或者执行 `docker compose restart napcat` 后运行 `docker logs -f napcat` 扫码。
-   - 重登成功后 NapCat 会自动重连 C++ 机器人，**无需重启 `qq_bot`**。
-2. **清除残留会话与登录缓存**：
-   若因旧 Session 损坏或腾讯风控导致不断崩溃重启，可清空临时会话文件（配置不会丢失）：
+NeroNet 发送原生音乐卡片（`[CQ:music,...]`）依赖签名服务：
+- 若有可用签名服务，可在 `./neronet/bot/config/neronet.json` 中配置 `"musicSignUrl": "https://你的签名服务地址"` 并重启 NeroNet。
+- **未配置也可直接正常使用**：本机器人已针对 NeroNet 实现自动降级——无论是每日推荐合并转发卡片（NeroNet 合并转发节点不支持 `music` 段）还是新歌/新专辑分享卡片，遇到协议端拒发音乐卡片时均会自动降级为可点击的网易云 / QQ 音乐直达链接，完整保留三段结构、封面图与表情回应统计。
+
+#### 4.6 常用运维与异常排查
+
+1. **查看容器日志与实时就绪状态**：
    ```bash
-   docker compose stop napcat
-   rm -rf napcat/qq/*
-   docker compose start napcat
+   docker logs -f neronet
+   docker exec neronet curl -sS http://127.0.0.1:5100/
+   ```
+2. **账号掉线重新扫码**：
+   ```bash
+   docker exec -it neronet neronet-login-qr
+   ```
+   重登成功后 NeroNet 会自动重连 C++ 机器人，**无需重启 `qq_bot`**。
+3. **更换机器人 QQ 账号**：
+   NeroNet 首次接入后会绑定机器人账号。如需更换账号，停止容器并清理数据后重新扫码：
+   ```bash
+   docker compose stop neronet
+   rm -rf neronet/bot/* neronet/home/*
+   docker compose start neronet
+   docker exec -it neronet neronet-login-qr
+   ```
+4. **升级 NeroNet 或 Linux QQ 版本**：
+   修改 [docker/neronet/Dockerfile](file:///home/virtualself/Projects/qq-bot/docker/neronet/Dockerfile) 顶部的 `NERONET_VERSION` 或 `QQ_DEB_URL_AMD64` 后执行：
+   ```bash
+   docker compose up -d --build
    ```
 
 ---
@@ -419,6 +446,18 @@ cp napcat/config/onebot11_3809397604.json napcat/config/onebot11_<新QQ号>.json
 ### 5. 启动机器人主程序
 
 ```bash
+# 直接启动（默认监听 0.0.0.0:3001，无鉴权）
 ./build/Release/qq_bot
+
+# 如在 NeroNet 中配置了 accessToken 或需要自定义端口：
+# ONEBOT_ACCESS_TOKEN="你的令牌" BOT_WS_PORT=3001 ./build/Release/qq_bot
 ```
+
+启动后，终端出现类似以下日志即表示 NeroNet 反向 WebSocket 已成功接入并同步了机器人自身 QQ 号：
+```text
+[WsServer] Listening on 0.0.0.0:3001 (Awaiting NeroNet / OneBot 11 reverse WebSocket connections)...
+[WsSession] NeroNet (OneBot 11) client connected successfully! [172.18.0.2:xxxxx] X-Self-ID=<机器人QQ号>
+[Lifecycle] Self ID: <机器人QQ号> | sub_type: connect
+```
+在群聊或私聊发送 `/ping` 收到 `pong` 即完成全链路联调。
 

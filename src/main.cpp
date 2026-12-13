@@ -37,6 +37,18 @@ struct HeartbeatEvent {
 };
 
 /**
+ * @struct LifecycleEvent
+ * @brief OneBot 11 元事件 (生命周期，如 NeroNet connect) 反射结构体
+ */
+struct LifecycleEvent {
+    std::string post_type;       ///< "meta_event"
+    std::string meta_event_type; ///< "lifecycle"
+    std::string sub_type;        ///< "connect" / "enable" / "disable"
+    int64_t time{0};             ///< 事件时间戳
+    int64_t self_id{0};          ///< 机器人 QQ 号
+};
+
+/**
  * @brief 异步处理群消息业务逻辑 (在独立协程中运行，绝不阻塞主消息接收循环)
  * @param event 群消息事件对象
  * @param rpc_client RPC 客户端引用
@@ -113,7 +125,7 @@ net::awaitable<void> message_consumer(
             break;
         }
 
-        // 1. 心跳事件处理
+        // 1. 元事件处理 (心跳 / 生命周期)
         if (raw_json.find("\"heartbeat\"") != std::string::npos) {
             HeartbeatEvent hb;
             if (!glz::read<bot::protocol::glaze_opts>(hb, raw_json)) {
@@ -124,6 +136,18 @@ net::awaitable<void> message_consumer(
                           << " | Interval: " << hb.interval << "ms | Connection Healthy." << std::endl;
             }
             continue;
+        }
+
+        if (raw_json.find("\"lifecycle\"") != std::string::npos) {
+            LifecycleEvent lc;
+            if (!glz::read<bot::protocol::glaze_opts>(lc, raw_json) && lc.post_type == "meta_event" && lc.meta_event_type == "lifecycle") {
+                if (lc.self_id > 0) {
+                    rpc_client.set_self_id(lc.self_id);
+                }
+                std::cout << "[Lifecycle] Self ID: " << lc.self_id
+                          << " | sub_type: " << lc.sub_type << std::endl;
+                continue;
+            }
         }
 
         // 2. 解析群消息事件 (派发给独立协程，保持主循环即时接收)
@@ -184,12 +208,39 @@ int main() {
     try {
         net::io_context ioc;
 
-        // 1. 创建 WebSocket 服务端
-        bot::core::WsServer server(ioc, 3001, "0.0.0.0");
+        // 1. 创建 WebSocket 服务端 (支持通过 BOT_WS_PORT / WS_PORT 环境变量覆盖默认端口 3001)
+        uint16_t ws_port = 3001;
+        const char* env_port = std::getenv("BOT_WS_PORT");
+        if (!env_port) env_port = std::getenv("WS_PORT");
+        if (env_port && *env_port) {
+            try {
+                int p = std::stoi(env_port);
+                if (p > 0 && p <= 65535) ws_port = static_cast<uint16_t>(p);
+            } catch (...) {}
+        }
+        bot::core::WsServer server(ioc, ws_port, "0.0.0.0");
+
+        // 支持通过环境变量配置 OneBot 11 / NeroNet 反向 WebSocket 访问令牌鉴权
+        const char* env_token = std::getenv("ONEBOT_ACCESS_TOKEN");
+        if (!env_token) env_token = std::getenv("NERONET_ACCESS_TOKEN");
+        if (env_token && *env_token) {
+            server.set_access_token(env_token);
+            std::cout << "[Main] Reverse WebSocket access token authentication enabled." << std::endl;
+        }
 
         // 2. 创建带 Echo 追踪的 RPC 客户端
         bot::protocol::RpcClient rpc_client(ioc, [&](std::string msg) {
             server.send(std::move(msg));
+        });
+
+        // 开启自动将网络图片 URL 下载并转为 base64:// 内联发送，规避宿主机 Fake-IP 触发 NeroNet SSRF 拦截
+        rpc_client.set_inline_image_base64(true);
+
+        // 握手成功时自动从 NeroNet 的 X-Self-ID 请求头同步机器人 QQ 号
+        server.set_connect_handler([&](int64_t self_id, const std::string&) {
+            if (self_id > 0) {
+                rpc_client.set_self_id(self_id);
+            }
         });
 
         // 支持通过环境变量预设机器人自身 QQ 号 (用于展示自身头像)

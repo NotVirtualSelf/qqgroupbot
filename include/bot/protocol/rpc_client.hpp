@@ -1,7 +1,7 @@
 /**
  * @file rpc_client.hpp
  * @brief 带 Echo 追踪的异步 OneBot 11 RPC 客户端定义
- * @details 负责向 NapCat 协议端发送 API 请求（支持普通群消息、私聊消息及合并转发卡片），
+ * @details 负责向 NeroNet (OneBot 11) 协议端发送 API 请求（支持普通群消息、私聊消息及合并转发卡片），
  *          生成唯一 UUID (Echo) 进行双向关联，并支持回调以及 C++20 协程 (co_await) 两种消费模式。
  */
 
@@ -158,6 +158,13 @@ public:
      * @return std::string 机器人自身 QQ 号字符串
      */
     std::string self_uin() const;
+
+    /**
+     * @brief 开启/关闭发送前自动将网络图片 [CQ:image,file=http(s)://...] 转为 base64:// 内联发送
+     * @details 用于规避宿主机代理 Fake-IP (198.18.x.x) 触发 NeroNet 容器内 SSRF 校验拒绝下载图片的问题。
+     * @param enable true 表示开启自动下载转 base64://，false 表示原样透传 URL
+     */
+    void set_inline_image_base64(bool enable);
 
 private:
     std::shared_ptr<RpcClientImpl> impl_;

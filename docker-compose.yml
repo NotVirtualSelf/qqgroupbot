@@ -1,19 +1,29 @@
 services:
-  napcat:
-    image: mlikiowa/napcat-docker:latest
-    container_name: napcat
-    restart: always
+  neronet:
+    build:
+      context: ./docker/neronet
+      dockerfile: Dockerfile
+    image: neronet-local:2.3.0
+    container_name: neronet
+    restart: unless-stopped
+    # NeroNet 优雅退出 QQ 需要较长超时时间
+    stop_grace_period: 90s
+    # Linux QQ (Chromium) 需要较大的共享内存
+    shm_size: 1gb
     ports:
-      - "6099:6099"      # NapCat WebUI 控制台 (网页扫码登录、管理配置)
+      - "127.0.0.1:5099:5099"   # NeroNet WebUI 管理界面 (配置 OneBot 服务、查看日志与状态)
+      - "127.0.0.1:5900:5900"   # VNC 远程桌面 (可选，用于 QQ 扫码登录；已登录自动登录后可关闭)
+      # 注意：宿主机 C++ 机器人默认监听 3001 作为反向 WebSocket 服务端，
+      # 因此此处不映射容器内部的 3001 端口，避免端口冲突。
     environment:
-      - ACCOUNT=3809397604
       - TZ=Asia/Shanghai
+      # - NERONET_VNC_PASSWORD=your_vnc_password
+      # - NERONET_VNC=0  # 登录并勾选“自动登录”后可设为 0 关闭 VNC
     dns:
       - 223.5.5.5
       - 119.29.29.29
       - 8.8.8.8
     extra_hosts:
-      - "host.docker.internal:host-gateway"  # 允许容器内的 NapCat 连接宿主机上的 C++ WebSocket 服务端
+      - "host.docker.internal:host-gateway"  # 允许容器内的 NeroNet 连接宿主机上的 C++ WebSocket 服务端
     volumes:
-      - ./napcat/config:/app/napcat/config
-      - ./napcat/qq:/app/.config/QQ
+      - ./neronet:/data

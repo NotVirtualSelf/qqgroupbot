@@ -162,12 +162,12 @@ public:
     /**
      * @brief 构造新专辑/新单曲通知合并转发卡片节点列表
      * @param album 专辑/单曲详情
-     * @param bot_uin 转发节点发送者 QQ 号 (默认为空，展示机器人自身头像)
+     * @param bot_uin 转发节点发送者 QQ 号 (默认 "2854196306"，支持自定义昵称)
      * @return std::vector<bot::protocol::ForwardNode> 转发卡片节点列表
      */
     static std::vector<bot::protocol::ForwardNode> build_album_forward_nodes(
         const AlbumDetail& album,
-        const std::string& bot_uin = "");
+        const std::string& bot_uin = "2854196306");
 
     /**
      * @brief 获取机器人自身 QQ 号字符串 (用于所有合并转发卡片展示机器人自身头像)
@@ -194,6 +194,7 @@ private:
         std::string intro_text;
         std::vector<bot::protocol::ForwardNode> forward_nodes;
         std::string share_msg;
+        std::string fallback_share_text;
     };
 
     void dispatch_push_queue(std::vector<AlbumPushItem> queue, size_t index);

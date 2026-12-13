@@ -384,12 +384,51 @@ bool DailyMusicManager::execute_push(const std::shared_ptr<IDailyRecommender>& r
         if (slot < 0) slot = 0;
         const auto& item = songs[slot % songs.size()];
 
-        auto forward_nodes = recommender->build_push_forward_nodes(item, "每日推荐", rpc_client_.self_uin());
+        auto forward_nodes = recommender->build_push_forward_nodes(item, "每日推荐", "2854196306");
         if (forward_nodes.empty()) continue;
 
         any_success = true;
 
-        rpc_client_.send_group_forward_msg(gid, forward_nodes, [this, task_name = recommender->task_name(), gid, item, today_str, forward_nodes](const bot::protocol::SendGroupMsgResult& res) {
+        auto strip_images = [](std::vector<bot::protocol::ForwardNode> nodes) {
+            for (auto& node : nodes) {
+                size_t pos = 0;
+                while ((pos = node.data.content.find("[CQ:image", pos)) != std::string::npos) {
+                    size_t end_pos = node.data.content.find(']', pos);
+                    if (end_pos == std::string::npos) break;
+                    if (pos > 0 && node.data.content[pos - 1] == '\n') {
+                        node.data.content.erase(pos - 1, end_pos - (pos - 1) + 1);
+                        pos = pos - 1;
+                    } else {
+                        node.data.content.erase(pos, end_pos - pos + 1);
+                    }
+                }
+            }
+            return nodes;
+        };
+
+        auto fallback_music_nodes = [item](std::vector<bot::protocol::ForwardNode> nodes) {
+            std::string link_text = (item.platform == "qqmusic" || item.platform == "qq")
+                ? ("🎵 QQ音乐：https://y.qq.com/n/ryqq/songDetail/" + std::to_string(item.item_id))
+                : ("🎵 网易云音乐：https://music.163.com/#/song?id=" + std::to_string(item.item_id));
+            for (auto& node : nodes) {
+                size_t pos = 0;
+                while ((pos = node.data.content.find("[CQ:music", pos)) != std::string::npos) {
+                    size_t end_pos = node.data.content.find(']', pos);
+                    if (end_pos == std::string::npos) break;
+                    node.data.content.replace(pos, end_pos - pos + 1, link_text);
+                    pos += link_text.size();
+                }
+            }
+            return nodes;
+        };
+
+        auto is_music_unsupported = [](const std::string& err) {
+            return err.find("NERONET_MUSIC_SIGN") != std::string::npos ||
+                   (err.find("NERONET_SEGMENT_INVALID") != std::string::npos && err.find("music") != std::string::npos) ||
+                   err.find("segment music is not supported") != std::string::npos;
+        };
+
+        rpc_client_.send_group_forward_msg(gid, forward_nodes, [this, task_name = recommender->task_name(), gid, item, today_str, forward_nodes, strip_images, fallback_music_nodes, is_music_unsupported](const bot::protocol::SendGroupMsgResult& res) {
             int64_t forward_msg_id = res.success ? res.message_id : 0;
             if (forward_msg_id > 0) {
                 std::cout << "[DailyMusicManager] Pushed daily music forward card to group " << gid
@@ -397,37 +436,75 @@ bool DailyMusicManager::execute_push(const std::shared_ptr<IDailyRecommender>& r
                 db_.record_daily_push(task_name, gid, forward_msg_id,
                                       item.item_id, item.item_name, item.artist_name,
                                       item.platform, today_str, 0, forward_msg_id);
-            } else {
-                std::cerr << "[DailyMusicManager] Failed to send forward card to group " << gid
-                          << ": " << res.error_message << ", retrying without images..." << std::endl;
-                auto no_img_nodes = forward_nodes;
-                for (auto& node : no_img_nodes) {
-                    size_t pos = 0;
-                    while ((pos = node.data.content.find("[CQ:image", pos)) != std::string::npos) {
-                        size_t end_pos = node.data.content.find(']', pos);
-                        if (end_pos == std::string::npos) break;
-                        if (pos > 0 && node.data.content[pos - 1] == '\n') {
-                            node.data.content.erase(pos - 1, end_pos - (pos - 1) + 1);
-                            pos = pos - 1;
-                        } else {
-                            node.data.content.erase(pos, end_pos - pos + 1);
-                        }
-                    }
-                }
-                rpc_client_.send_group_forward_msg(gid, no_img_nodes, [this, task_name, gid, item, today_str](const bot::protocol::SendGroupMsgResult& retry_res) {
-                    int64_t retry_msg_id = retry_res.success ? retry_res.message_id : 0;
-                    if (retry_msg_id > 0) {
-                        std::cout << "[DailyMusicManager] Pushed daily music forward card (no images) to group " << gid
-                                  << ", message_id=" << retry_msg_id << std::endl;
-                        db_.record_daily_push(task_name, gid, retry_msg_id,
+                return;
+            }
+
+            if (is_music_unsupported(res.error_message)) {
+                // NeroNet 合并转发节点不支持 music 段或未配置 musicSignUrl：保留封面图，将 music 段降级为可点击链接重发
+                std::cerr << "[DailyMusicManager] Forward card music segment rejected by protocol end ("
+                          << res.error_message << "), retrying with music link fallback for group " << gid << "..." << std::endl;
+                auto link_nodes = fallback_music_nodes(forward_nodes);
+                rpc_client_.send_group_forward_msg(gid, link_nodes, [this, task_name, gid, item, today_str, link_nodes, strip_images](const bot::protocol::SendGroupMsgResult& link_res) {
+                    int64_t link_msg_id = link_res.success ? link_res.message_id : 0;
+                    if (link_msg_id > 0) {
+                        std::cout << "[DailyMusicManager] Pushed daily music forward card (music link fallback) to group " << gid
+                                  << ", message_id=" << link_msg_id << std::endl;
+                        db_.record_daily_push(task_name, gid, link_msg_id,
                                               item.item_id, item.item_name, item.artist_name,
-                                              item.platform, today_str, 0, retry_msg_id);
+                                              item.platform, today_str, 0, link_msg_id);
                     } else {
-                        std::cerr << "[DailyMusicManager] Retry failed to send forward card to group " << gid
-                                  << ": " << retry_res.error_message << std::endl;
+                        std::cerr << "[DailyMusicManager] Music link fallback with image failed for group " << gid
+                                  << ": " << link_res.error_message << ", retrying without images..." << std::endl;
+                        auto plain_nodes = strip_images(link_nodes);
+                        rpc_client_.send_group_forward_msg(gid, plain_nodes, [this, task_name, gid, item, today_str](const bot::protocol::SendGroupMsgResult& plain_res) {
+                            int64_t plain_msg_id = plain_res.success ? plain_res.message_id : 0;
+                            if (plain_msg_id > 0) {
+                                std::cout << "[DailyMusicManager] Pushed daily music forward card (plain text fallback) to group " << gid
+                                          << ", message_id=" << plain_msg_id << std::endl;
+                                db_.record_daily_push(task_name, gid, plain_msg_id,
+                                                      item.item_id, item.item_name, item.artist_name,
+                                                      item.platform, today_str, 0, plain_msg_id);
+                            } else {
+                                std::cerr << "[DailyMusicManager] Final retry failed to send forward card to group " << gid
+                                          << ": " << plain_res.error_message << std::endl;
+                            }
+                        });
                     }
                 });
+                return;
             }
+
+            std::cerr << "[DailyMusicManager] Failed to send forward card to group " << gid
+                      << ": " << res.error_message << ", retrying without images..." << std::endl;
+            auto no_img_nodes = strip_images(forward_nodes);
+            rpc_client_.send_group_forward_msg(gid, no_img_nodes, [this, task_name, gid, item, today_str, no_img_nodes, fallback_music_nodes, is_music_unsupported](const bot::protocol::SendGroupMsgResult& retry_res) {
+                int64_t retry_msg_id = retry_res.success ? retry_res.message_id : 0;
+                if (retry_msg_id > 0) {
+                    std::cout << "[DailyMusicManager] Pushed daily music forward card (no images) to group " << gid
+                              << ", message_id=" << retry_msg_id << std::endl;
+                    db_.record_daily_push(task_name, gid, retry_msg_id,
+                                          item.item_id, item.item_name, item.artist_name,
+                                          item.platform, today_str, 0, retry_msg_id);
+                } else if (is_music_unsupported(retry_res.error_message)) {
+                    auto plain_nodes = fallback_music_nodes(no_img_nodes);
+                    rpc_client_.send_group_forward_msg(gid, plain_nodes, [this, task_name, gid, item, today_str](const bot::protocol::SendGroupMsgResult& plain_res) {
+                        int64_t plain_msg_id = plain_res.success ? plain_res.message_id : 0;
+                        if (plain_msg_id > 0) {
+                            std::cout << "[DailyMusicManager] Pushed daily music forward card (plain text fallback) to group " << gid
+                                      << ", message_id=" << plain_msg_id << std::endl;
+                            db_.record_daily_push(task_name, gid, plain_msg_id,
+                                                  item.item_id, item.item_name, item.artist_name,
+                                                  item.platform, today_str, 0, plain_msg_id);
+                        } else {
+                            std::cerr << "[DailyMusicManager] Retry failed to send forward card to group " << gid
+                                      << ": " << plain_res.error_message << std::endl;
+                        }
+                    });
+                } else {
+                    std::cerr << "[DailyMusicManager] Retry failed to send forward card to group " << gid
+                              << ": " << retry_res.error_message << std::endl;
+                }
+            });
         });
     }
 

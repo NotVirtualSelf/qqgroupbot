@@ -9,6 +9,8 @@
 #include <iostream>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
+#include <curl/curl.h>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -23,6 +25,132 @@
 namespace bot::protocol {
 
 namespace net = boost::asio;
+
+namespace {
+
+size_t curl_write_bytes(void* contents, size_t size, size_t nmemb, void* userp) {
+    size_t total = size * nmemb;
+    auto* buf = static_cast<std::vector<uint8_t>*>(userp);
+    // 限制单张图片最大 12 MiB，防止异常大文件撑爆内存
+    if (buf->size() + total > 12 * 1024 * 1024) {
+        return 0;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(contents);
+    buf->insert(buf->end(), bytes, bytes + total);
+    return total;
+}
+
+std::string encode_base64(const std::vector<uint8_t>& data) {
+    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 3 <= data.size()) {
+        uint32_t triple = (static_cast<uint32_t>(data[i]) << 16) |
+                          (static_cast<uint32_t>(data[i + 1]) << 8) |
+                          static_cast<uint32_t>(data[i + 2]);
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back(kTable[(triple >> 6) & 0x3F]);
+        out.push_back(kTable[triple & 0x3F]);
+        i += 3;
+    }
+    if (i < data.size()) {
+        uint32_t triple = static_cast<uint32_t>(data[i]) << 16;
+        if (i + 1 < data.size()) {
+            triple |= static_cast<uint32_t>(data[i + 1]) << 8;
+        }
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back((i + 1 < data.size()) ? kTable[(triple >> 6) & 0x3F] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+std::string unescape_cq_url(std::string s) {
+    auto replace_all = [&](const std::string& from, const std::string& to) {
+        size_t p = 0;
+        while ((p = s.find(from, p)) != std::string::npos) {
+            s.replace(p, from.size(), to);
+            p += to.size();
+        }
+    };
+    replace_all("&#44;", ",");
+    replace_all("&#91;", "[");
+    replace_all("&#93;", "]");
+    replace_all("&amp;", "&");
+    return s;
+}
+
+bool download_image_as_base64(const std::string& url, std::string& out_b64) {
+    CURL* curl = curl_easy_init();
+    if (!curl) return false;
+
+    std::vector<uint8_t> bytes;
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_bytes);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &bytes);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36");
+
+    CURLcode res = curl_easy_perform(curl);
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK || http_code < 200 || http_code >= 300 || bytes.empty()) {
+        std::cerr << "[RpcClient] Failed to inline image URL (" << url << "): curl="
+                  << curl_easy_strerror(res) << ", http=" << http_code << std::endl;
+        return false;
+    }
+
+    out_b64 = encode_base64(bytes);
+    return !out_b64.empty();
+}
+
+std::string inline_cq_images_in_text(const std::string& text) {
+    if (text.find("[CQ:image,") == std::string::npos) {
+        return text;
+    }
+
+    std::string result = text;
+    size_t pos = 0;
+    while ((pos = result.find("[CQ:image,", pos)) != std::string::npos) {
+        size_t end = result.find(']', pos);
+        if (end == std::string::npos) break;
+
+        size_t file_pos = result.find("file=", pos);
+        if (file_pos == std::string::npos || file_pos > end) {
+            pos = end + 1;
+            continue;
+        }
+        size_t val_start = file_pos + 5;
+        size_t val_end = result.find(',', val_start);
+        if (val_end == std::string::npos || val_end > end) {
+            val_end = end;
+        }
+
+        std::string raw_file = result.substr(val_start, val_end - val_start);
+        std::string url = unescape_cq_url(raw_file);
+        if (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) {
+            std::string b64;
+            if (download_image_as_base64(url, b64)) {
+                std::string replacement = "base64://" + b64;
+                result.replace(val_start, val_end - val_start, replacement);
+                pos = val_start + replacement.size();
+                continue;
+            }
+        }
+        pos = end + 1;
+    }
+    return result;
+}
+
+} // namespace
 
 using ResultChannel = net::experimental::channel<void(boost::system::error_code, SendGroupMsgResult)>;
 
@@ -53,10 +181,12 @@ public:
             pending_requests_[echo] = PendingEntry{.callback = std::move(callback), .channel = nullptr};
         }
 
+        std::string final_msg = inline_image_base64_.load() ? inline_cq_images_in_text(message) : message;
+
         SendGroupMsgAction action{
             .params = {
                 .group_id = group_id,
-                .message = message,
+                .message = std::move(final_msg),
                 .auto_escape = false
             },
             .echo = echo
@@ -81,10 +211,12 @@ public:
             pending_requests_[echo] = PendingEntry{.callback = std::move(callback), .channel = nullptr};
         }
 
+        std::string final_msg = inline_image_base64_.load() ? inline_cq_images_in_text(message) : message;
+
         SendPrivateMsgAction action{
             .params = {
                 .user_id = user_id,
-                .message = message,
+                .message = std::move(final_msg),
                 .auto_escape = false
             },
             .echo = echo
@@ -113,10 +245,12 @@ public:
             pending_requests_[echo] = PendingEntry{.callback = nullptr, .channel = channel};
         }
 
+        std::string final_msg = inline_image_base64_.load() ? inline_cq_images_in_text(message) : message;
+
         SendGroupMsgAction action{
             .params = {
                 .group_id = group_id,
-                .message = message,
+                .message = std::move(final_msg),
                 .auto_escape = false
             },
             .echo = echo
@@ -144,7 +278,7 @@ public:
                     .success = false,
                     .message_id = 0,
                     .retcode = -1,
-                    .error_message = "RPC timeout: no response received from NapCat",
+                    .error_message = "RPC timeout: no response received from NeroNet (OneBot 11)",
                     .echo = echo
                 };
                 channel->try_send(boost::system::error_code{}, timeout_res);
@@ -179,10 +313,17 @@ public:
             pending_requests_[echo] = PendingEntry{.callback = std::move(callback), .channel = nullptr};
         }
 
+        std::vector<ForwardNode> final_nodes = nodes;
+        if (inline_image_base64_.load()) {
+            for (auto& node : final_nodes) {
+                node.data.content = inline_cq_images_in_text(node.data.content);
+            }
+        }
+
         SendGroupForwardMsgAction action{
             .params = {
                 .group_id = group_id,
-                .messages = nodes
+                .messages = std::move(final_nodes)
             },
             .echo = echo
         };
@@ -210,10 +351,17 @@ public:
             pending_requests_[echo] = PendingEntry{.callback = nullptr, .channel = channel};
         }
 
+        std::vector<ForwardNode> final_nodes = nodes;
+        if (inline_image_base64_.load()) {
+            for (auto& node : final_nodes) {
+                node.data.content = inline_cq_images_in_text(node.data.content);
+            }
+        }
+
         SendGroupForwardMsgAction action{
             .params = {
                 .group_id = group_id,
-                .messages = nodes
+                .messages = std::move(final_nodes)
             },
             .echo = echo
         };
@@ -238,7 +386,7 @@ public:
                     .success = false,
                     .message_id = 0,
                     .retcode = -1,
-                    .error_message = "RPC timeout: no response received from NapCat",
+                    .error_message = "RPC timeout: no response received from NeroNet (OneBot 11)",
                     .echo = echo
                 };
                 channel->try_send(boost::system::error_code{}, timeout_res);
@@ -322,6 +470,10 @@ public:
         return id > 0 ? std::to_string(id) : "";
     }
 
+    void set_inline_image_base64(bool enable) {
+        inline_image_base64_.store(enable);
+    }
+
     size_t pending_count() const {
         std::lock_guard<std::mutex> lock(pending_mutex_);
         return pending_requests_.size();
@@ -342,6 +494,7 @@ private:
     mutable std::mutex pending_mutex_;
     std::unordered_map<std::string, PendingEntry> pending_requests_;
     std::atomic<int64_t> self_id_{0};
+    std::atomic<bool> inline_image_base64_{false};
 };
 
 RpcClient::RpcClient(net::io_context& ioc, SendFunction send_fn)
@@ -402,6 +555,10 @@ int64_t RpcClient::self_id() const {
 
 std::string RpcClient::self_uin() const {
     return impl_->self_uin();
+}
+
+void RpcClient::set_inline_image_base64(bool enable) {
+    impl_->set_inline_image_base64(enable);
 }
 
 } // namespace bot::protocol

@@ -3,15 +3,17 @@
 ## 1. 技术栈约束
 
 - **开发语言**：现代 C++ (C++23, 标准宏 `202302L`)
-- **编译器**：Clang 23+ (`clang` / `clang++`)
+- **编译器**：Clang 23.1.7 (`clang` / `clang++`)
 - **包管理器**：Conan 2.x
   - `boost/1.86.0`（Asio 网络通信、Beast HTTP/WebSocket、UUID）
-  - `openssl/3.3.2`（WSS / HTTPS 安全连接）
   - `glaze/8.4.0`（高性能编译期反射 JSON 库）
   - `sqlite3/3.47.2`（Conan 官方托管的 SQLite 关系型数据库）
-  - `libcurl`（网络 HTTP 客户端）
-- **构建系统**：CMake 3.20+ 与 CMakePresets (`conan-release`)
-- **协议端**：NapCatQQ（OneBot 11 协议标准，通过 Docker 容器化运行）
+- **系统依赖**：
+  - `OpenSSL 4.1.1`（系统 OpenSSL，与系统 `libcurl` 同源保持 ABI 一致，用于 HTTPS / 加密）
+  - `libcurl 8.24.0`（网络 HTTP 客户端）
+  - `qrencode 4.1.1`（本地二维码生成工具）
+- **构建系统**：CMake 4.5.1（要求 3.20+）与 CMakePresets (`conan-release`)
+- **协议端**：NeroNet v2.3.0（OneBot 11 协议标准，本地 Docker 容器化运行）
 
 ---
 
@@ -24,7 +26,7 @@ qqbot-cpp/
 ├── CMakeLists.txt           # 构建入口与依赖链接
 ├── CMakeUserPresets.json   # Conan 自动生成的预设 (git 忽略)
 ├── conanfile.txt            # Conan 依赖配置
-├── docker-compose.yml       # 协议端 (NapCatQQ) 编排与端口映射
+├── docker-compose.yml       # 协议端 (NeroNet) 编排与端口映射
 ├── data/                    # 本地持久化数据存储目录 (SQLite、缓存)
 ├── include/
 │   └── bot/
@@ -39,7 +41,7 @@ qqbot-cpp/
 │   │   └── music/           # 音乐模块实现 (SQLite / NetEase API)
 │   └── main.cpp             # 机器人入口、信号注册与事件消费流水线
 ├── tests/                   # 单元测试与接口集成验证测试
-└── napcat/                  # NapCat 运行数据与 QQ 登录凭据 (git 忽略)
+└── neronet/                 # NeroNet 运行数据与 QQ 登录凭据 (git 忽略)
 ```
 
 ---
@@ -70,7 +72,7 @@ qqbot-cpp/
 ## 5. 代码规范与生命周期要求
 1. 内存管理: 严禁裸指针，严格使用智能指针与 RAII。
 2. 异常与错误: 网络断开和 JSON 解析失败必须捕获，不可导致进程崩溃。
-3. RPC 契约: 调用 NapCat API 时必须分配唯一 `echo` 字符串，通过异步 Promise / 挂起句柄跟踪响应结果。
+3. RPC 契约: 调用 OneBot 11 (NeroNet) API 时必须分配唯一 `echo` 字符串，通过异步 Promise / 挂起句柄跟踪响应结果。
 4. 业务隔离: 新功能以独立 Module 类形式实现，在 main 中通过路由注册。
 5. 代码规范：使用现代C++语法规范，且尽可能使用新标准C++的语法糖
 6. 尽可能地去考虑使用算法来进行性能上的优化

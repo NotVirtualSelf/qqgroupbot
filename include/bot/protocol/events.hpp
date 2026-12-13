@@ -116,7 +116,7 @@ struct RawApiResponse {
 
 /**
  * @struct ReactionLikeItem
- * @brief 表情回应统计子项 (NapCat likes 结构)
+ * @brief 表情回应统计子项 (OneBot 11 / NeroNet likes 结构)
  */
 struct ReactionLikeItem {
     std::variant<std::string, int64_t> emoji_id; ///< 表情 ID (支持字符串或整型数字)
@@ -126,7 +126,7 @@ struct ReactionLikeItem {
 /**
  * @struct GroupReactionEvent
  * @brief 群消息表情回应通知事件 (notice_type="group_msg_emoji_like" 或 "reaction")
- * @details 负责归一化处理 NapCat 及不同 OneBot 协议端实现的群消息表情回应事件。
+ * @details 负责归一化处理 NeroNet 及其他 OneBot 11 协议端实现的群消息表情回应事件。
  */
 struct GroupReactionEvent {
     std::string post_type;       ///< 上报类型: "notice"

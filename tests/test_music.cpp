@@ -484,7 +484,7 @@ int main() {
         assert(handled_unsub);
         assert(sent_payloads.size() == 2);
         assert(sent_payloads[0].find("send_group_forward_msg") != std::string::npos);
-        assert(sent_payloads[0].find("发现多个同名艺术家") != std::string::npos);
+        assert(sent_payloads[0].find("音乐搜索助手") == std::string::npos);
         assert(sent_payloads[0].find("候选艺术家 #1") != std::string::npos);
         assert(sent_payloads[0].find("候选艺术家 #2") != std::string::npos);
         assert(sent_payloads[0].find("周杰伦 (ID: 6452)") != std::string::npos);
@@ -703,15 +703,15 @@ int main() {
             });
 
             auto nodes = MusicModule::build_album_forward_nodes(single_alb);
-            assert(nodes.size() == 4); // 封面、单曲、创作者、基本信息（单曲不包含专辑与曲目列表）
-            assert(nodes[0].data.name == "封面");
-            assert(nodes[0].data.content == "[CQ:image,file=http://example.com/cover1.jpg]");
-            assert(nodes[1].data.name == "单曲");
-            assert(nodes[1].data.content == "「最伟大的单曲」");
-            assert(nodes[2].data.name == "创作者");
-            assert(nodes[2].data.content == "「周杰伦」");
-            assert(nodes[3].data.name == "基本信息");
-            assert(nodes[3].data.content == "「03分45秒」");
+            assert(nodes.size() == 4); // 单曲、创作者、基本信息、封面（单曲不包含专辑与曲目列表）
+            assert(nodes[0].data.name == "单曲");
+            assert(nodes[0].data.content == "「最伟大的单曲」");
+            assert(nodes[1].data.name == "创作者");
+            assert(nodes[1].data.content == "「周杰伦」");
+            assert(nodes[2].data.name == "基本信息");
+            assert(nodes[2].data.content == "「03分45秒」");
+            assert(nodes[3].data.name == "封面");
+            assert(nodes[3].data.content == "[CQ:image,file=http://example.com/cover1.jpg]");
 
             // 多曲专辑测试
             AlbumDetail multi_alb;
@@ -734,13 +734,15 @@ int main() {
             });
 
             auto multi_nodes = MusicModule::build_album_forward_nodes(multi_alb);
-            assert(multi_nodes.size() == 6); // 封面、专辑、创作者、基本信息、曲目 #1、曲目 #2
-            assert(multi_nodes[1].data.name == "专辑");
-            assert(multi_nodes[1].data.content == "「完整大碟」");
-            assert(multi_nodes[2].data.name == "创作者");
-            assert(multi_nodes[2].data.content == "「周杰伦」");
-            assert(multi_nodes[3].data.name == "基本信息");
-            assert(multi_nodes[3].data.content == "「2首 · 07分30秒」");
+            assert(multi_nodes.size() == 6); // 专辑、创作者、基本信息、封面、曲目 #1、曲目 #2
+            assert(multi_nodes[0].data.name == "专辑");
+            assert(multi_nodes[0].data.content == "「完整大碟」");
+            assert(multi_nodes[1].data.name == "创作者");
+            assert(multi_nodes[1].data.content == "「周杰伦」");
+            assert(multi_nodes[2].data.name == "基本信息");
+            assert(multi_nodes[2].data.content == "「2首 · 07分30秒」");
+            assert(multi_nodes[3].data.name == "封面");
+            assert(multi_nodes[3].data.content == "[CQ:image,file=http://example.com/cover2.jpg]");
             assert(multi_nodes[4].data.name == "曲目 #1");
             assert(multi_nodes[4].data.content == "曲目一\n- 周杰伦\n- 03分45秒");
             assert(multi_nodes[5].data.name == "曲目 #2");
@@ -806,6 +808,7 @@ int main() {
             assert(sent_payloads[1].find("创作者") != std::string::npos);
             assert(sent_payloads[1].find("基本信息") != std::string::npos);
             assert(sent_payloads[1].find("曲目 #1") != std::string::npos);
+            assert(sent_payloads[1].find("\"uin\":\"2854196306\"") != std::string::npos);
 
             // 验证第三条消息：平台音乐分享卡片
             // 周杰伦的最新专辑有多首曲目，因此应发送 [CQ:music,type=custom,...] 专辑分享
@@ -1012,7 +1015,7 @@ int main() {
 
             // 验证发送了候选卡片与提示语
             assert(!sent_payloads.empty());
-            assert(sent_payloads[0].find("🔍【QQ音乐】搜索结果：") != std::string::npos);
+            assert(sent_payloads[0].find("音乐搜索助手") == std::string::npos);
             assert(sent_payloads[0].find("候选艺术家 #1") != std::string::npos);
 
             // 用户回复序号 1
@@ -1063,19 +1066,20 @@ int main() {
     {
         std::cout << "\n[Test 7] Testing Daily Music Recommendation, Emoji Reactions, and Silent Evaluation..." << std::endl;
 
-        // 7.1 测试 NapCat / OneBot 11 表情回应事件 (GroupReactionEvent) 解析
+        // 7.1 测试 NeroNet / OneBot 11 表情回应事件 (GroupReactionEvent) 解析
         {
             // 添加点赞表情 "对的对的" (emoji_id: 478)
-            std::string napcat_add_like = R"({
+            std::string neronet_add_like = R"({
                 "post_type": "notice",
                 "notice_type": "group_msg_emoji_like",
                 "sub_type": "add",
                 "group_id": 987654321,
                 "user_id": 12345678,
+                "operator_id": 12345678,
                 "message_id": 888001,
                 "likes": [{"emoji_id": "478", "count": 1}]
             })";
-            auto ev1 = bot::protocol::GroupReactionEvent::parse(napcat_add_like);
+            auto ev1 = bot::protocol::GroupReactionEvent::parse(neronet_add_like);
             assert(ev1.has_value());
             assert(ev1->group_id == 987654321);
             assert(ev1->user_id == 12345678);
@@ -1083,17 +1087,18 @@ int main() {
             assert(ev1->emoji_id == "478");
             assert(ev1->is_add == true);
 
-            // 取消点赞表情
-            std::string napcat_remove_like = R"({
+            // 取消点赞表情 (即使 count > 0，NeroNet 也会通过 sub_type="remove" 标识取消)
+            std::string neronet_remove_like = R"({
                 "post_type": "notice",
                 "notice_type": "group_msg_emoji_like",
                 "sub_type": "remove",
                 "group_id": 987654321,
                 "user_id": 12345678,
+                "operator_id": 12345678,
                 "message_id": 888001,
-                "likes": [{"emoji_id": "478", "count": 0}]
+                "likes": [{"emoji_id": "478", "count": 2}]
             })";
-            auto ev2 = bot::protocol::GroupReactionEvent::parse(napcat_remove_like);
+            auto ev2 = bot::protocol::GroupReactionEvent::parse(neronet_remove_like);
             assert(ev2.has_value());
             assert(ev2->is_add == false);
 
@@ -1278,7 +1283,7 @@ int main() {
             assert(sent_payloads[0].find("➫ 你可以对这次日推使用表情回应，让下次的音乐推荐更精准。") != std::string::npos);
             assert(sent_payloads[0].find("[CQ:music,type=163,id=186016]") != std::string::npos);
             assert(sent_payloads[0].find("每日推荐") != std::string::npos);
-            assert(sent_payloads[0].find("\"uin\":\"888999111\"") != std::string::npos); // 验证使用机器人自身头像
+            assert(sent_payloads[0].find("\"uin\":\"2854196306\"") != std::string::npos); // 验证使用 2854196306 支持自定义昵称
             std::cout << "[Test 7.4] 11:00 Push sent forward card: " << sent_payloads[0] << std::endl;
 
             // 验证推送记录已入库且 message_id 正确
@@ -1477,7 +1482,7 @@ int main() {
             assert(sent_payloads[0].find("➫ 你可以对这次日推使用表情回应，让下次的音乐推荐更精准。") != std::string::npos);
             assert(sent_payloads[0].find("[CQ:music,type=163,id=99901]") != std::string::npos);
             assert(sent_payloads[0].find("每日推荐") != std::string::npos);
-            assert(sent_payloads[0].find("\"uin\":\"777888999\"") != std::string::npos); // 验证使用机器人自身的 QQ 头像
+            assert(sent_payloads[0].find("\"uin\":\"2854196306\"") != std::string::npos); // 验证使用 2854196306 支持自定义昵称
             int64_t forward_msg_id = 555101; // 合并转发卡片的 message_id (反馈数据来源与重复引用目标)
             std::cout << "[Test 7.7] First /日推 sent forward card msg_id=" << forward_msg_id << std::endl;
 
@@ -3089,6 +3094,92 @@ int main() {
 
         std::filesystem::remove(db_file);
         std::cout << "[Test 12] Expanded like reactions & selective dislike reactions verified successfully!" << std::endl;
+    }
+
+    // 13. 验证 NeroNet 协议兼容性：合并转发 music 段降级、data:null 失败回包解析与链接兜底
+    {
+        std::cout << "\n[Test 13] Testing NeroNet protocol compatibility & forward music fallback..." << std::endl;
+
+        boost::asio::io_context ioc;
+        std::vector<std::string> sent_payloads;
+        bot::protocol::RpcClient* rpc_ptr = nullptr;
+        bot::protocol::RpcClient rpc(ioc, [&](std::string msg) {
+            sent_payloads.push_back(msg);
+            if (!rpc_ptr) return;
+            auto echo_pos = msg.find("\"echo\":\"");
+            if (echo_pos == std::string::npos) return;
+            std::string echo = msg.substr(echo_pos + 8, 36);
+
+            // 模拟 NeroNet 行为：合并转发节点内含 [CQ:music,...] 时返回 retcode 1400 + data:null
+            if (msg.find("send_group_forward_msg") != std::string::npos &&
+                msg.find("[CQ:music") != std::string::npos) {
+                std::string err_reply =
+                    R"({"status":"failed","retcode":1400,"data":null,"message":"NERONET_SEGMENT_INVALID: segment music is not supported inside a forward node","wording":"NERONET_SEGMENT_INVALID: segment music is not supported inside a forward node","echo":")" +
+                    echo + "\"}";
+                rpc_ptr->handle_response(err_reply);
+            } else {
+                std::string ok_reply =
+                    R"({"status":"ok","retcode":0,"data":{"message_id":999001},"echo":")" +
+                    echo + "\"}";
+                rpc_ptr->handle_response(ok_reply);
+            }
+        });
+        rpc_ptr = &rpc;
+        rpc.set_self_id(3809397604);
+
+        std::string db_file = "test_neronet_compat.db";
+        std::filesystem::remove(db_file);
+
+        MusicModule module(ioc, rpc, db_file);
+        assert(module.start());
+        assert(module.get_database().set_daily_music_enabled(666666, true));
+
+        std::vector<DailySongItem> mock_songs = {
+            DailySongItem{
+                .id = 3402223603,
+                .name = "预言 Prophecy",
+                .artist_name = "三Z-STUDIO / HOYO-MiX",
+                .album_name = "预言 Prophecy",
+                .pic_url = "http://example.com/cover.jpg",
+                .reason = "每日推荐"
+            }
+        };
+        module.get_netease_client().set_mock_daily_songs(mock_songs);
+
+        // 触发日推：第 1 次带 [CQ:music] 被 NeroNet 拒发，自动降级为可点击链接并保留封面图重发成功
+        sent_payloads.clear();
+        assert(module.get_daily_manager().trigger_push_now("netease_daily_song", 666666));
+        assert(sent_payloads.size() == 2);
+        assert(sent_payloads[0].find("[CQ:music,type=163,id=3402223603]") != std::string::npos);
+        assert(sent_payloads[1].find("send_group_forward_msg") != std::string::npos);
+        assert(sent_payloads[1].find("https://music.163.com/#/song?id=3402223603") != std::string::npos);
+        assert(sent_payloads[1].find("[CQ:image,file=http://example.com/cover.jpg]") != std::string::npos);
+        assert(sent_payloads[1].find("每日推荐") != std::string::npos);
+        assert(sent_payloads[1].find("\"uin\":\"2854196306\"") != std::string::npos);
+
+        // 验证降级重发后的 message_id 正确入库
+        auto push_rec = module.get_database().get_daily_push_by_message_id(999001);
+        assert(push_rec.has_value());
+        assert(push_rec->item_id == 3402223603);
+
+        // 验证 set_inline_image_base64(true) 自动将真实网络图片 URL 转换为 base64:// 内联发送
+        {
+            sent_payloads.clear();
+            rpc.set_inline_image_base64(true);
+            std::vector<bot::protocol::ForwardNode> img_nodes;
+            bot::protocol::ForwardNode n;
+            n.data.name = "封面";
+            n.data.uin = "2854196306";
+            n.data.content = "[CQ:image,file=https://p1.music.126.net/NWv6PtSBkyWZzqbJVzBr7g==/109951169164936450.jpg]";
+            img_nodes.push_back(n);
+            rpc.send_group_forward_msg(666666, img_nodes);
+            assert(sent_payloads.size() == 1);
+            assert(sent_payloads[0].find("[CQ:image,file=base64://") != std::string::npos);
+            rpc.set_inline_image_base64(false);
+        }
+
+        std::filesystem::remove(db_file);
+        std::cout << "[Test 13] NeroNet protocol compatibility, forward music fallback & image base64 inlining verified!" << std::endl;
     }
 
     std::cout << "\n==============================================" << std::endl;
