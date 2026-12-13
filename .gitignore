@@ -3,9 +3,8 @@ CMakeUserPresets.json
 .cache/
 .vscode/
 .idea/
-napcat/
-neronet/
-data/*.db
-data/*.db-journal
+/neronet/
+/data/*.db
+/data/*.db-journal
 *.db
 *.db-journal
