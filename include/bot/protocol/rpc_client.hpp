@@ -116,6 +116,17 @@ public:
                                        SendGroupMsgCallback callback = nullptr);
 
     /**
+     * @brief 发送私聊合并转发卡片消息 (回调模式)
+     * @param user_id 目标用户 QQ 号
+     * @param nodes 转发节点列表
+     * @param callback 收到回包时的回调 (可选)
+     * @return std::string 生成的唯一 Echo (UUID)
+     */
+    std::string send_private_forward_msg(int64_t user_id,
+                                         const std::vector<ForwardNode>& nodes,
+                                         SendGroupMsgCallback callback = nullptr);
+
+    /**
      * @brief 发送群合并转发卡片消息 (C++20 协程挂起/恢复模式)
      * @param group_id 目标群号
      * @param nodes 转发节点列表

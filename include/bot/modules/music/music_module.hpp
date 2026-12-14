@@ -33,19 +33,26 @@ namespace bot::module::music {
  * @brief 待群内交互确认的操作类型枚举
  */
 enum class PendingType {
-    Follow,   ///< 关注确认
-    Unfollow  ///< 取消关注确认 (同名多项消歧)
+    Follow,         ///< 关注确认
+    Unfollow,       ///< 取消关注确认 (同名多项消歧)
+    SelectPlaylist, ///< 群歌单重名消歧 (仅单选或取消)
+    AddSong         ///< /添加音乐 候选歌曲选择 (可多选或取消)
 };
 
 /**
  * @struct PendingSelection
- * @brief 记录用户在某群正在等待交互确认的艺术家候选状态上下文
+ * @brief 记录用户在某群/私聊正在等待交互确认的候选状态上下文
  */
 struct PendingSelection {
     int64_t user_id{0};                               ///< 操作发起人 QQ 号
+    int64_t target_group{0};                          ///< 目标群号 (用于群歌单绑定/加歌)
     PendingType type{PendingType::Follow};            ///< 操作类型
     std::string platform{"netease"};                  ///< 平台标识
     std::vector<ArtistCandidate> candidates;          ///< 候选艺术家列表
+    std::vector<PlaylistInfo> playlist_candidates;    ///< 候选重名歌单列表
+    std::vector<SongSearchItem> song_candidates;      ///< 候选歌曲列表
+    int64_t playlist_id{0};                           ///< 目标群歌单 ID (AddSong)
+    std::string playlist_name;                        ///< 目标群歌单名称 (AddSong)
     std::chrono::steady_clock::time_point expire_at;  ///< 超时截止时间点 (默认 60 秒)
 };
 
@@ -208,6 +215,12 @@ private:
     /// 检查并处理用户在群内的序号选择 (1-5) 或取消
     bool handle_candidate_selection(const bot::protocol::GroupMessageEvent& event, const std::string& text);
 
+    /// 处理群聊或私聊的 /群歌单 命令
+    bool handle_group_playlist_command(int64_t sender_user_id, int64_t reply_group_id, const std::string& arg_text);
+
+    /// 检查并处理私聊中的重名歌单单选或取消
+    bool handle_private_playlist_selection(int64_t user_id, const std::string& text);
+
     struct QrLoginSession {
         int64_t user_id{0};
         int64_t target_group{0};
@@ -250,7 +263,8 @@ private:
     std::atomic<bool> is_running_{false};
 
     mutable std::mutex pending_mutex_;
-    std::unordered_map<int64_t, PendingSelection> pending_selections_; // group_id -> PendingSelection
+    std::unordered_map<int64_t, PendingSelection> pending_selections_;         // group_id -> PendingSelection
+    std::unordered_map<int64_t, PendingSelection> pending_private_selections_; // user_id -> PendingSelection (SelectPlaylist)
 
     mutable std::mutex shares_mutex_;
     std::unordered_map<int64_t, PendingShareConfirm> pending_shares_; // user_id -> PendingShareConfirm

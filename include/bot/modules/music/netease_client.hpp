@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <optional>
@@ -139,6 +140,51 @@ struct LoginStatus {
     bool is_vip{false};          ///< 是否为 VIP 会员用户
 };
 
+/**
+ * @struct PlaylistTrackPreview
+ * @brief 歌单前 N 首曲目预览信息
+ */
+struct PlaylistTrackPreview {
+    int64_t id{0};               ///< 歌曲 ID
+    std::string name;            ///< 歌曲名称
+    std::string artist_name;     ///< 歌手名称
+};
+
+/**
+ * @struct PlaylistInfo
+ * @brief 网易云歌单信息实体
+ */
+struct PlaylistInfo {
+    int64_t id{0};                                  ///< 歌单唯一 ID
+    std::string name;                               ///< 歌单名称
+    std::string cover_url;                          ///< 歌单封面 URL
+    int64_t creator_uid{0};                         ///< 创建者 UID
+    int track_count{0};                             ///< 曲目总数
+    std::vector<PlaylistTrackPreview> preview_tracks; ///< 前两首曲目预览
+};
+
+/**
+ * @struct SongSearchItem
+ * @brief 歌曲搜索候选项 (用于 /添加音乐 卡片展示)
+ */
+struct SongSearchItem {
+    int64_t id{0};               ///< 歌曲 ID
+    std::string name;            ///< 歌曲名称
+    std::string artist_name;     ///< 所有艺术家名 (以 " / " 分隔)
+    std::string album_name;      ///< 所属专辑名
+    std::string pic_url;         ///< 音乐/专辑封面 URL
+};
+
+/**
+ * @enum AddTrackResult
+ * @brief 向歌单添加歌曲的执行结果
+ */
+enum class AddTrackResult {
+    Added,         ///< 成功添加
+    AlreadyExists, ///< 歌单中已存在该曲目 (网易云 code=502)
+    Failed         ///< 添加失败 (权限/网络/风控等)
+};
+
 namespace detail {
 /**
  * @brief 解析并合并多个 Set-Cookie 头部、Body Cookie 及已有 Cookie
@@ -200,6 +246,21 @@ public:
     /// 检查当前网易云登录凭据状态 (向网易云服务器验证账号登录态)
     LoginStatus check_login_status(const std::string& cookie = "");
 
+    /// 获取指定账号创建的歌单列表 (仅返回 userId == uid 的自建歌单)
+    std::vector<PlaylistInfo> get_user_playlists(int64_t uid, const std::string& cookie = "");
+
+    /// 获取歌单前 limit 首歌曲预览 (按顺序)
+    std::vector<PlaylistTrackPreview> get_playlist_preview_tracks(int64_t playlist_id, int limit = 2, const std::string& cookie = "");
+
+    /// 在当前登录账号下创建新歌单
+    std::optional<PlaylistInfo> create_playlist(const std::string& name, const std::string& cookie = "");
+
+    /// 按关键词搜索歌曲 (返回前 limit 条，含完整歌手名、专辑名与封面)
+    std::vector<SongSearchItem> search_songs(const std::string& keyword, int limit = 5, const std::string& cookie = "");
+
+    /// 将指定歌曲添加到指定歌单
+    AddTrackResult add_song_to_playlist(int64_t playlist_id, int64_t song_id, const std::string& cookie = "");
+
     /// 生成二维码图片并返回 Base64 编码 (若 output_png_path 非空则同时保存到该文件)
     static std::string generate_qr_image_base64(const std::string& text, const std::string& output_png_path = "");
 
@@ -220,6 +281,12 @@ public:
     /// 测试/模拟注入登录状态 (用于单元测试)
     void set_mock_login_status(LoginStatus mock_status) { mock_login_status_ = std::move(mock_status); }
 
+    /// 测试/模拟注入歌单列表、创建歌单、歌曲搜索与加歌回调 (用于单元测试)
+    void set_mock_user_playlists(std::vector<PlaylistInfo> playlists) { mock_user_playlists_ = std::move(playlists); }
+    void set_mock_create_playlist(std::function<std::optional<PlaylistInfo>(const std::string&)> fn) { mock_create_playlist_ = std::move(fn); }
+    void set_mock_search_songs(std::vector<SongSearchItem> songs) { mock_search_songs_ = std::move(songs); }
+    void set_mock_add_song(std::function<AddTrackResult(int64_t, int64_t)> fn) { mock_add_song_ = std::move(fn); }
+
     /// 执行通用 HTTP GET 请求
     std::string http_get(const std::string& url);
 
@@ -239,6 +306,10 @@ private:
     std::optional<QrKeyResult> mock_qr_key_;
     std::optional<QrCheckResult> mock_qr_check_;
     std::optional<LoginStatus> mock_login_status_;
+    std::optional<std::vector<PlaylistInfo>> mock_user_playlists_;
+    std::function<std::optional<PlaylistInfo>(const std::string&)> mock_create_playlist_;
+    std::optional<std::vector<SongSearchItem>> mock_search_songs_;
+    std::function<AddTrackResult(int64_t, int64_t)> mock_add_song_;
     std::string url_encode(const std::string& value);
 };
 

@@ -109,6 +109,18 @@ struct GroupNeteaseAccount {
 };
 
 /**
+ * @struct GroupPlaylistConfig
+ * @brief 群当前选中的群歌单绑定信息 (每群任意时刻最多一个)
+ */
+struct GroupPlaylistConfig {
+    int64_t group_id{0};             ///< 群号
+    std::string platform{"netease"}; ///< 音乐平台 (如 netease)
+    int64_t playlist_id{0};          ///< 歌单唯一 ID
+    std::string playlist_name;       ///< 歌单名称
+    int64_t updated_at{0};           ///< 更新时间戳 (秒)
+};
+
+/**
  * @struct DailyMusicTimeConfig
  * @brief 每日音乐推荐与结算时间配置
  */
@@ -645,6 +657,31 @@ public:
      * @return bool 允许返回 true，否则返回 false
      */
     bool is_group_allowed(int64_t group_id);
+
+    /**
+     * @brief 设置或覆盖指定群当前选中的群歌单 (每群最多一个)
+     * @param group_id 群号
+     * @param platform 平台标识 (如 netease)
+     * @param playlist_id 歌单 ID
+     * @param playlist_name 歌单名称
+     * @return bool 成功返回 true
+     */
+    bool set_group_playlist(int64_t group_id, const std::string& platform,
+                            int64_t playlist_id, const std::string& playlist_name);
+
+    /**
+     * @brief 获取指定群当前选中的群歌单
+     * @param group_id 群号
+     * @return std::optional<GroupPlaylistConfig> 已绑定则返回实体，否则 nullopt
+     */
+    std::optional<GroupPlaylistConfig> get_group_playlist(int64_t group_id);
+
+    /**
+     * @brief 清除指定群当前选中的群歌单
+     * @param group_id 群号
+     * @return bool 成功返回 true
+     */
+    bool clear_group_playlist(int64_t group_id);
 
 private:
     std::string db_path_;

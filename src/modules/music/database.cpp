@@ -136,6 +136,14 @@ bool MusicDatabase::init() {
             recommend_slot INTEGER DEFAULT 0,
             updated_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS group_playlists (
+            group_id INTEGER PRIMARY KEY,
+            platform TEXT NOT NULL DEFAULT 'netease',
+            playlist_id INTEGER NOT NULL,
+            playlist_name TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
     )";
 
     char* err_msg = nullptr;
@@ -1974,6 +1982,80 @@ bool MusicDatabase::is_group_allowed(int64_t group_id) {
     }
     int64_t allowed = get_single_group_id();
     return (allowed > 0 && group_id == allowed);
+}
+
+bool MusicDatabase::set_group_playlist(int64_t group_id, const std::string& platform,
+                                       int64_t playlist_id, const std::string& playlist_name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || group_id <= 0 || playlist_id <= 0) return false;
+
+    int64_t now_ts = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const char* sql = R"(
+        INSERT INTO group_playlists (group_id, platform, playlist_id, playlist_name, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(group_id) DO UPDATE SET
+            platform = excluded.platform,
+            playlist_id = excluded.playlist_id,
+            playlist_name = excluded.playlist_name,
+            updated_at = excluded.updated_at;
+    )";
+
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int64(stmt, 1, group_id);
+    sqlite3_bind_text(stmt, 2, platform.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, playlist_id);
+    sqlite3_bind_text(stmt, 4, playlist_name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 5, now_ts);
+
+    bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+std::optional<GroupPlaylistConfig> MusicDatabase::get_group_playlist(int64_t group_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || group_id <= 0) return std::nullopt;
+
+    const char* sql = "SELECT platform, playlist_id, playlist_name, updated_at FROM group_playlists WHERE group_id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(stmt, 1, group_id);
+
+    std::optional<GroupPlaylistConfig> result;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        GroupPlaylistConfig cfg;
+        cfg.group_id = group_id;
+        const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+        if (p) cfg.platform = p;
+        cfg.playlist_id = sqlite3_column_int64(stmt, 1);
+        const char* n = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        if (n) cfg.playlist_name = n;
+        cfg.updated_at = sqlite3_column_int64(stmt, 3);
+        result = std::move(cfg);
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+bool MusicDatabase::clear_group_playlist(int64_t group_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || group_id <= 0) return false;
+
+    const char* sql = "DELETE FROM group_playlists WHERE group_id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int64(stmt, 1, group_id);
+    bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 } // namespace bot::module::music

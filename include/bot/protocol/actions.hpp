@@ -90,4 +90,23 @@ struct SendGroupForwardMsgAction {
     std::string echo;                                ///< 异步回包追踪标识 (UUID)
 };
 
+/**
+ * @struct SendPrivateForwardMsgParams
+ * @brief send_private_forward_msg API 参数结构体
+ */
+struct SendPrivateForwardMsgParams {
+    int64_t user_id{0};                  ///< 目标私聊用户 QQ 号
+    std::vector<ForwardNode> messages;   ///< 合并转发自定义节点列表
+};
+
+/**
+ * @struct SendPrivateForwardMsgAction
+ * @brief send_private_forward_msg 动作请求结构体
+ */
+struct SendPrivateForwardMsgAction {
+    std::string action = "send_private_forward_msg"; ///< OneBot 11 API 动作名
+    SendPrivateForwardMsgParams params;              ///< 动作参数
+    std::string echo;                                ///< 异步回包追踪标识 (UUID)
+};
+
 } // namespace bot::protocol

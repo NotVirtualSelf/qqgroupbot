@@ -3434,6 +3434,224 @@ int main() {
         std::cout << "[Test 14] Single-group & Multi-group mode switching verified successfully!" << std::endl;
     }
 
+    // 15. 验证群歌单设置 (/群歌单) 与添加音乐 (/添加音乐) 全流程
+    {
+        std::cout << "\n[Test 15] Testing Group Playlist (/群歌单) & Add Song (/添加音乐) workflows..." << std::endl;
+        boost::asio::io_context ioc;
+        std::vector<std::string> sent_payloads;
+        bot::protocol::RpcClient rpc(ioc, [&](std::string msg) {
+            sent_payloads.push_back(std::move(msg));
+        });
+
+        std::string db_file = "test_group_playlist.db";
+        std::filesystem::remove(db_file);
+
+        MusicModule module(ioc, rpc, db_file);
+        assert(module.start());
+
+        // 预设单群模式并绑定保留群 555666，以及该群已登录的网易云账号
+        module.add_known_group(555666);
+        module.add_known_group(777888);
+        assert(module.get_database().set_single_group_id(555666));
+        assert(module.get_database().set_single_group_mode(true));
+        assert(module.get_database().set_group_netease_account(555666, "MUSIC_U=playlist_cookie_001;", "PlaylistOwner", 888999, true, 0));
+
+        // 15.1 未设置群歌单时，普通成员输入 /添加音乐 应直接输出提示信息
+        bot::protocol::GroupMessageEvent user_grp;
+        user_grp.group_id = 555666;
+        user_grp.user_id = 123456; // 普通成员
+        user_grp.raw_message = "/添加音乐 Shelter";
+        sent_payloads.clear();
+        assert(module.handle_group_message(user_grp));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("当前群尚未设置群歌单") != std::string::npos);
+
+        // 15.2 非管理员在群内或私聊输入 /群歌单 应提示权限不足
+        user_grp.raw_message = "/群歌单 我的歌单";
+        sent_payloads.clear();
+        assert(module.handle_group_message(user_grp));
+        assert(sent_payloads[0].find("权限不足") != std::string::npos);
+
+        bot::protocol::PrivateMessageEvent user_priv;
+        user_priv.user_id = 123456;
+        user_priv.raw_message = "/群歌单 我的歌单";
+        sent_payloads.clear();
+        assert(module.handle_private_message(user_priv));
+        assert(sent_payloads[0].find("权限不足") != std::string::npos);
+
+        // 15.3 单群模式下：当前账号没有同名歌单 -> 自动创建并设置
+        module.get_netease_client().set_mock_user_playlists({
+            PlaylistInfo{.id = 1001, .name = "其他歌单", .cover_url = "https://img/other.jpg", .creator_uid = 888999, .track_count = 1}
+        });
+        module.get_netease_client().set_mock_create_playlist([](const std::string& name) -> std::optional<PlaylistInfo> {
+            return PlaylistInfo{.id = 9001, .name = name, .cover_url = "", .creator_uid = 888999, .track_count = 0};
+        });
+
+        bot::protocol::GroupMessageEvent admin_grp;
+        admin_grp.group_id = 555666;
+        admin_grp.user_id = 2165242464;
+        admin_grp.raw_message = "/群歌单 网易云 “群友精选”";
+        sent_payloads.clear();
+        assert(module.handle_group_message(admin_grp));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("已自动创建并设为群歌单：「群友精选」") != std::string::npos);
+        auto pl_cfg = module.get_database().get_group_playlist(555666);
+        assert(pl_cfg.has_value() && pl_cfg->playlist_id == 9001 && pl_cfg->playlist_name == "群友精选" && pl_cfg->platform == "netease");
+
+        // 15.4 单群模式下：只有一个同名歌单 -> 直接设置并覆盖旧的选中歌单（任意时刻最多一个）
+        module.get_netease_client().set_mock_user_playlists({
+            PlaylistInfo{.id = 2001, .name = "唯一歌单", .cover_url = "https://img/unique.jpg", .creator_uid = 888999, .track_count = 3}
+        });
+        admin_grp.raw_message = "/群歌单 唯一歌单";
+        sent_payloads.clear();
+        assert(module.handle_group_message(admin_grp));
+        assert(sent_payloads[0].find("已将群歌单设置为：「唯一歌单」") != std::string::npos);
+        pl_cfg = module.get_database().get_group_playlist(555666);
+        assert(pl_cfg.has_value() && pl_cfg->playlist_id == 2001 && pl_cfg->playlist_name == "唯一歌单");
+
+        // 15.5 多个重名歌单 -> 发送合并转发卡片（2首歌/长歌手省略、1首歌、0首<暂无音乐>），仅允许单选或取消
+        module.get_netease_client().set_mock_user_playlists({
+            PlaylistInfo{
+                .id = 3001, .name = "重名歌单", .cover_url = "https://img/dup1.jpg", .creator_uid = 888999, .track_count = 2,
+                .preview_tracks = {
+                    PlaylistTrackPreview{.id = 11, .name = "Song One", .artist_name = "VeryLongArtistName / CollaboratorOne / CollaboratorTwo"},
+                    PlaylistTrackPreview{.id = 12, .name = "Song Two", .artist_name = "Porter Robinson"}
+                }
+            },
+            PlaylistInfo{
+                .id = 3002, .name = "重名歌单", .cover_url = "https://img/dup2.jpg", .creator_uid = 888999, .track_count = 1,
+                .preview_tracks = {
+                    PlaylistTrackPreview{.id = 21, .name = "Only Song", .artist_name = "Madeon"}
+                }
+            },
+            PlaylistInfo{
+                .id = 3003, .name = "重名歌单", .cover_url = "https://img/dup3.jpg", .creator_uid = 888999, .track_count = 0,
+                .preview_tracks = {}
+            }
+        });
+
+        admin_grp.raw_message = "/群歌单 重名歌单";
+        sent_payloads.clear();
+        assert(module.handle_group_message(admin_grp));
+        assert(sent_payloads.size() == 2); // 转发卡片 + 文本提示
+        assert(sent_payloads[0].find("send_group_forward_msg") != std::string::npos);
+        assert(sent_payloads[0].find("候选歌单 #1") != std::string::npos);
+        assert(sent_payloads[0].find("候选歌单 #2") != std::string::npos);
+        assert(sent_payloads[0].find("候选歌单 #3") != std::string::npos);
+        assert(sent_payloads[0].find("1. ") != std::string::npos);
+        assert(sent_payloads[0].find("2. Porter Robinson - Song Two") != std::string::npos);
+        assert(sent_payloads[0].find("... - Song One") != std::string::npos); // 歌手名过长省略
+        assert(sent_payloads[0].find("1. Madeon - Only Song") != std::string::npos);
+        assert(sent_payloads[0].find("<暂无音乐>") != std::string::npos);
+        assert(sent_payloads[1].find("仅支持单选") != std::string::npos || sent_payloads[1].find("进行单选") != std::string::npos);
+
+        // 尝试多选 "1 2" -> 必须被拒绝
+        admin_grp.raw_message = "1 2";
+        sent_payloads.clear();
+        assert(module.handle_group_message(admin_grp));
+        assert(sent_payloads[0].find("群歌单仅支持单选") != std::string::npos);
+
+        // 尝试 "all" -> 必须被拒绝
+        admin_grp.raw_message = "all";
+        sent_payloads.clear();
+        assert(module.handle_group_message(admin_grp));
+        assert(sent_payloads[0].find("群歌单仅支持单选") != std::string::npos);
+
+        // 单选 "2" -> 选中 3002
+        admin_grp.raw_message = "2";
+        sent_payloads.clear();
+        assert(module.handle_group_message(admin_grp));
+        assert(sent_payloads[0].find("已将群歌单设置为：「重名歌单」") != std::string::npos);
+        pl_cfg = module.get_database().get_group_playlist(555666);
+        assert(pl_cfg.has_value() && pl_cfg->playlist_id == 3002);
+
+        // 15.6 私聊重名歌单选择 -> 发送 send_private_forward_msg 并支持取消
+        bot::protocol::PrivateMessageEvent admin_priv;
+        admin_priv.user_id = 2165242464;
+        admin_priv.raw_message = "/群歌单 重名歌单";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads.size() == 2);
+        assert(sent_payloads[0].find("send_private_forward_msg") != std::string::npos);
+        assert(sent_payloads[0].find("候选歌单 #1") != std::string::npos);
+
+        admin_priv.raw_message = "取消";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("操作已取消") != std::string::npos);
+
+        // 15.7 普通成员在群内输入 /添加音乐 <关键词> -> 前 5 首转发卡片（候选音乐 #x）+ 多选添加
+        module.get_netease_client().set_mock_search_songs({
+            SongSearchItem{.id = 501, .name = "Shelter", .artist_name = "Porter Robinson / Madeon", .album_name = "Shelter", .pic_url = "https://img/s1.jpg"},
+            SongSearchItem{.id = 502, .name = "Sad Machine", .artist_name = "Porter Robinson", .album_name = "Worlds", .pic_url = "https://img/s2.jpg"},
+            SongSearchItem{.id = 503, .name = "Divinity", .artist_name = "Porter Robinson / Amy Millan", .album_name = "Worlds", .pic_url = "https://img/s3.jpg"},
+            SongSearchItem{.id = 504, .name = "Flicker", .artist_name = "Porter Robinson", .album_name = "Worlds", .pic_url = "https://img/s4.jpg"},
+            SongSearchItem{.id = 505, .name = "Goodbye To A World", .artist_name = "Porter Robinson", .album_name = "Worlds", .pic_url = "https://img/s5.jpg"}
+        });
+        std::vector<std::pair<int64_t, int64_t>> added_calls;
+        module.get_netease_client().set_mock_add_song([&](int64_t pid, int64_t sid) -> AddTrackResult {
+            added_calls.push_back({pid, sid});
+            if (sid == 502) return AddTrackResult::AlreadyExists;
+            return AddTrackResult::Added;
+        });
+
+        user_grp.raw_message = "/添加音乐 Porter Robinson";
+        sent_payloads.clear();
+        assert(module.handle_group_message(user_grp));
+        assert(sent_payloads.size() == 2);
+        assert(sent_payloads[0].find("send_group_forward_msg") != std::string::npos);
+        assert(sent_payloads[0].find("候选音乐 #1") != std::string::npos);
+        assert(sent_payloads[0].find("候选音乐 #5") != std::string::npos);
+        assert(sent_payloads[0].find("Shelter\\nPorter Robinson / Madeon - Shelter\\n[CQ:image,file=https://img/s1.jpg]") != std::string::npos);
+
+        // 多选 "1 2" -> 501 Added, 502 AlreadyExists (Skipped)
+        user_grp.raw_message = "1 2";
+        sent_payloads.clear();
+        assert(module.handle_group_message(user_grp));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("┏⊕ Added━") != std::string::npos);
+        assert(sent_payloads[0].find("Shelter") != std::string::npos);
+        assert(sent_payloads[0].find("┣⊗ Skipped━") != std::string::npos);
+        assert(sent_payloads[0].find("Sad Machine") != std::string::npos);
+        assert(sent_payloads[0].find("┗歌单：「重名歌单」") != std::string::npos);
+        assert(added_calls.size() == 2);
+        assert(added_calls[0].first == 3002 && added_calls[0].second == 501);
+        assert(added_calls[1].first == 3002 && added_calls[1].second == 502);
+
+        // 15.7.1 验证超长歌单名在底部 ┗歌单：「...」 自动长省略
+        assert(module.get_database().set_group_playlist(555666, "netease", 3002, "这是一个非常非常长一定会超出二十六宽度的群歌单名称"));
+        user_grp.raw_message = "/添加音乐 Porter Robinson";
+        sent_payloads.clear();
+        assert(module.handle_group_message(user_grp));
+        user_grp.raw_message = "1";
+        sent_payloads.clear();
+        assert(module.handle_group_message(user_grp));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("┗歌单：「这是一个非常...」") != std::string::npos);
+
+        // 15.8 多群模式下：/群歌单 必须提供群号
+        assert(module.get_database().set_single_group_mode(false));
+        assert(module.get_database().set_group_netease_account(777888, "MUSIC_U=playlist_cookie_777;", "User777", 888999, true, 0));
+
+        admin_priv.raw_message = "/群歌单 唯一歌单";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("用法：/群歌单 <QQ群号> [音乐平台] <歌单名>") != std::string::npos);
+
+        module.get_netease_client().set_mock_user_playlists({
+            PlaylistInfo{.id = 7001, .name = "群777专属", .cover_url = "", .creator_uid = 888999, .track_count = 0}
+        });
+        admin_priv.raw_message = "/群歌单 777888 网易云 \"群777专属\"";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("已将群歌单设置为：「群777专属」") != std::string::npos);
+        auto pl_777 = module.get_database().get_group_playlist(777888);
+        assert(pl_777.has_value() && pl_777->playlist_id == 7001);
+
+        std::filesystem::remove(db_file);
+        std::cout << "[Test 15] Group Playlist (/群歌单) & Add Song (/添加音乐) workflows verified successfully!" << std::endl;
+    }
+
     std::cout << "\n==============================================" << std::endl;
     std::cout << "[Test] All tests successfully passed!" << std::endl;
     std::cout << "==============================================" << std::endl;

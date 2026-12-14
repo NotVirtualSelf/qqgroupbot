@@ -203,6 +203,127 @@ std::string get_platform_full_name(const std::string& platform) {
     return "网易云音乐";
 }
 
+// 去除歌单名外层成对的中英文引号 ("..." / “...” / '...')
+std::string strip_surrounding_quotes(const std::string& raw) {
+    std::string s = trim(raw);
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+        return trim(s.substr(1, s.size() - 2));
+    }
+    const std::string cn_open = "\xE2\x80\x9C";  // “
+    const std::string cn_close = "\xE2\x80\x9D"; // ”
+    if (s.size() >= cn_open.size() + cn_close.size() &&
+        s.rfind(cn_open, 0) == 0 &&
+        s.compare(s.size() - cn_close.size(), cn_close.size(), cn_close) == 0) {
+        return trim(s.substr(cn_open.size(), s.size() - cn_open.size() - cn_close.size()));
+    }
+    return s;
+}
+
+// UTF-8 安全截断歌手名 (供候选歌单前两首曲目预览使用)
+std::string truncate_artist_preview(const std::string& str, size_t max_chars = 18) {
+    size_t char_count = 0;
+    size_t byte_index = 0;
+    size_t truncate_byte_pos = 0;
+    size_t target_cutoff = (max_chars > 3) ? (max_chars - 2) : max_chars;
+
+    while (byte_index < str.size()) {
+        auto [cp, len] = decode_utf8(str, byte_index);
+        (void)cp;
+        size_t char_len = (len > 0) ? static_cast<size_t>(len) : 1;
+        if (byte_index + char_len > str.size()) break;
+        byte_index += char_len;
+        ++char_count;
+        if (char_count == target_cutoff) {
+            truncate_byte_pos = byte_index;
+        }
+    }
+
+    if (char_count > max_chars) {
+        if (truncate_byte_pos == 0) truncate_byte_pos = byte_index;
+        std::string res = str.substr(0, truncate_byte_pos);
+        while (!res.empty() && (res.back() == ' ' || res.back() == '/')) {
+            res.pop_back();
+        }
+        return res + "...";
+    }
+    return str;
+}
+
+// 格式化底部歌单行：例如 ┗歌单：「群友精选」
+// 当整行显示宽度超过 max_line_width (默认 26) 时截断歌单名并追加 ...
+std::string format_playlist_footer(const std::string& playlist_name, int max_line_width = 26) {
+    const std::string prefix = "┗歌单：「";
+    const std::string suffix = "」";
+    int fixed_w = get_str_display_width(prefix) + get_str_display_width(suffix);
+    int max_name_w = (max_line_width > fixed_w) ? (max_line_width - fixed_w) : 0;
+
+    if (get_str_display_width(playlist_name) <= max_name_w) {
+        return prefix + playlist_name + suffix;
+    }
+
+    int target_w = (max_name_w >= 3) ? (max_name_w - 3) : 0;
+    std::string truncated;
+    int curr_w = 0;
+    size_t i = 0;
+    while (i < playlist_name.size()) {
+        auto [cp, len] = decode_utf8(playlist_name, i);
+        int w = get_code_point_width(cp);
+        if (curr_w + w > target_w) {
+            break;
+        }
+        truncated.append(playlist_name, i, len);
+        curr_w += w;
+        i += (len > 0 ? len : 1);
+    }
+    return prefix + truncated + "..." + suffix;
+}
+
+// 构造 /添加音乐 结果卡片文本
+std::string format_add_songs_response(const std::string& playlist_name,
+                                      const std::vector<std::pair<std::string, std::string>>& added,
+                                      const std::vector<std::pair<std::string, std::string>>& skipped,
+                                      const std::vector<std::pair<std::string, std::string>>& failed) {
+    std::ostringstream oss;
+    bool first_section = true;
+    if (!added.empty()) {
+        oss << "┏⊕ Added━";
+        for (const auto& item : added) {
+            oss << "\n" << format_artist_line(item.first, item.second);
+        }
+        first_section = false;
+    }
+    if (!skipped.empty()) {
+        oss << (first_section ? "┏⊗ Skipped━" : "\n┣⊗ Skipped━");
+        for (const auto& item : skipped) {
+            oss << "\n" << format_artist_line(item.first, item.second);
+        }
+        first_section = false;
+    }
+    if (!failed.empty()) {
+        oss << (first_section ? "┏✕ Failed━" : "\n┣✕ Failed━");
+        for (const auto& item : failed) {
+            oss << "\n" << format_artist_line(item.first, item.second);
+        }
+    }
+    if (!playlist_name.empty()) {
+        oss << "\n" << format_playlist_footer(playlist_name);
+    }
+    return oss.str();
+}
+
+// 解析可选音乐平台别名，命中返回规范平台标识，否则返回空串
+std::string parse_optional_platform_token(const std::string& token) {
+    std::string lower = token;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (lower == "netease" || lower == "wyy" || lower == "163" || token == "网易云" || token == "网易云音乐") {
+        return "netease";
+    }
+    if (lower == "qq" || lower == "qqmusic" || lower == "tx" || lower == "qq音乐" || token == "QQ音乐") {
+        return "qqmusic";
+    }
+    return "";
+}
+
 bool parse_time_hh_mm(const std::string& str, int& out_hour, int& out_minute) {
     std::string s = trim(str);
     if (s.empty()) return false;
@@ -1022,7 +1143,416 @@ bool MusicModule::handle_candidate_selection(const bot::protocol::GroupMessageEv
         return false;
     }
 
+    if (it->second.type == PendingType::SelectPlaylist) {
+        // 群歌单消歧仅支持单选，拒绝 all/全部 或多选
+        if (text == "all" || text == "ALL" || text == "全部") {
+            rpc_client_.send_group_msg(event.group_id, "✕ | 群歌单仅支持单选，请输入单个序号或回复「取消」");
+            return true;
+        }
+
+        std::istringstream iss(text);
+        std::string token;
+        std::vector<int> tokens;
+        bool all_digits = true;
+        while (iss >> token) {
+            bool is_num = !token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
+                return std::isdigit(static_cast<unsigned char>(c));
+            });
+            if (!is_num) {
+                all_digits = false;
+                break;
+            }
+            try {
+                tokens.push_back(std::stoi(token));
+            } catch (...) {
+                all_digits = false;
+                break;
+            }
+        }
+
+        if (all_digits && !tokens.empty()) {
+            if (tokens.size() > 1) {
+                rpc_client_.send_group_msg(event.group_id, "✕ | 群歌单仅支持单选，请输入单个序号或回复「取消」");
+                return true;
+            }
+            int idx = tokens[0] - 1;
+            if (idx < 0 || idx >= static_cast<int>(it->second.playlist_candidates.size())) {
+                rpc_client_.send_group_msg(event.group_id, "✕ | 序号无效，请重新输入");
+                return true;
+            }
+            auto chosen = it->second.playlist_candidates[idx];
+            int64_t target_group = it->second.target_group;
+            std::string platform = it->second.platform;
+            pending_selections_.erase(it);
+
+            db_.set_group_playlist(target_group, platform, chosen.id, chosen.name);
+            rpc_client_.send_group_msg(event.group_id,
+                "➥ | 已将群歌单设置为：「" + chosen.name + "」（" + get_platform_full_name(platform) + "）");
+            return true;
+        }
+        return false;
+    }
+
+    if (it->second.type == PendingType::AddSong) {
+        std::vector<int> selected_indices;
+        const auto& songs = it->second.song_candidates;
+
+        if (text == "all" || text == "ALL" || text == "全部") {
+            for (size_t i = 0; i < songs.size(); ++i) {
+                selected_indices.push_back(static_cast<int>(i));
+            }
+        } else {
+            std::istringstream iss(text);
+            std::string token;
+            std::vector<int> tokens;
+            bool all_digits = true;
+            while (iss >> token) {
+                bool is_num = !token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
+                    return std::isdigit(static_cast<unsigned char>(c));
+                });
+                if (!is_num) {
+                    all_digits = false;
+                    break;
+                }
+                try {
+                    tokens.push_back(std::stoi(token));
+                } catch (...) {
+                    all_digits = false;
+                    break;
+                }
+            }
+            if (!all_digits || tokens.empty()) {
+                return false;
+            }
+            std::vector<bool> seen(songs.size(), false);
+            for (int val : tokens) {
+                int idx = val - 1;
+                if (idx < 0 || idx >= static_cast<int>(songs.size())) {
+                    rpc_client_.send_group_msg(event.group_id, "✕ | 序号无效，请重新输入");
+                    return true;
+                }
+                if (!seen[idx]) {
+                    seen[idx] = true;
+                    selected_indices.push_back(idx);
+                }
+            }
+        }
+
+        auto saved_songs = it->second.song_candidates;
+        int64_t playlist_id = it->second.playlist_id;
+        std::string playlist_name = it->second.playlist_name;
+        std::string platform = it->second.platform;
+        int64_t target_group = it->second.target_group;
+        pending_selections_.erase(it);
+
+        auto acc_opt = db_.get_group_netease_account(target_group);
+        std::string cookie = acc_opt.has_value() ? acc_opt->cookie : "";
+        std::string plat_tag = get_platform_display_tag(platform);
+
+        std::vector<std::pair<std::string, std::string>> added;
+        std::vector<std::pair<std::string, std::string>> skipped;
+        std::vector<std::pair<std::string, std::string>> failed;
+        for (int idx : selected_indices) {
+            const auto& s = saved_songs[idx];
+            std::string label = s.name + (!s.artist_name.empty() ? (" - " + s.artist_name) : "");
+            auto res = netease_->add_song_to_playlist(playlist_id, s.id, cookie);
+            if (res == AddTrackResult::Added) {
+                added.push_back({plat_tag, label});
+            } else if (res == AddTrackResult::AlreadyExists) {
+                skipped.push_back({plat_tag, label});
+            } else {
+                failed.push_back({plat_tag, label});
+            }
+        }
+
+        rpc_client_.send_group_msg(event.group_id, format_add_songs_response(playlist_name, added, skipped, failed));
+        return true;
+    }
+
     return false;
+}
+
+bool MusicModule::handle_private_playlist_selection(int64_t user_id, const std::string& text) {
+    std::lock_guard<std::mutex> lock(pending_mutex_);
+    auto it = pending_private_selections_.find(user_id);
+    if (it == pending_private_selections_.end()) {
+        return false;
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    if (now > it->second.expire_at) {
+        pending_private_selections_.erase(it);
+        return false;
+    }
+
+    if (text == "取消" || text == "/取消" || text == ".取消" || text == "cancel" || text == "/cancel") {
+        pending_private_selections_.erase(it);
+        rpc_client_.send_private_msg(user_id, "➥ | 操作已取消");
+        return true;
+    }
+
+    if (text == "all" || text == "ALL" || text == "全部") {
+        rpc_client_.send_private_msg(user_id, "✕ | 群歌单仅支持单选，请输入单个序号或回复「取消」");
+        return true;
+    }
+
+    std::istringstream iss(text);
+    std::string token;
+    std::vector<int> tokens;
+    bool all_digits = true;
+    while (iss >> token) {
+        bool is_num = !token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
+            return std::isdigit(static_cast<unsigned char>(c));
+        });
+        if (!is_num) {
+            all_digits = false;
+            break;
+        }
+        try {
+            tokens.push_back(std::stoi(token));
+        } catch (...) {
+            all_digits = false;
+            break;
+        }
+    }
+
+    if (all_digits && !tokens.empty()) {
+        if (tokens.size() > 1) {
+            rpc_client_.send_private_msg(user_id, "✕ | 群歌单仅支持单选，请输入单个序号或回复「取消」");
+            return true;
+        }
+        int idx = tokens[0] - 1;
+        if (idx < 0 || idx >= static_cast<int>(it->second.playlist_candidates.size())) {
+            rpc_client_.send_private_msg(user_id, "✕ | 序号无效，请重新输入");
+            return true;
+        }
+        auto chosen = it->second.playlist_candidates[idx];
+        int64_t target_group = it->second.target_group;
+        std::string platform = it->second.platform;
+        pending_private_selections_.erase(it);
+
+        db_.set_group_playlist(target_group, platform, chosen.id, chosen.name);
+        rpc_client_.send_private_msg(user_id,
+            "➥ | 已将群 " + std::to_string(target_group) + " 的群歌单设置为：「" + chosen.name + "」（" + get_platform_full_name(platform) + "）");
+        return true;
+    }
+
+    return false;
+}
+
+bool MusicModule::handle_group_playlist_command(int64_t sender_user_id, int64_t reply_group_id, const std::string& arg_text) {
+    auto send_reply = [&](const std::string& msg) {
+        if (reply_group_id > 0) {
+            rpc_client_.send_group_msg(reply_group_id, msg);
+        } else {
+            rpc_client_.send_private_msg(sender_user_id, msg);
+        }
+    };
+    auto send_forward = [&](const std::vector<bot::protocol::ForwardNode>& nodes) {
+        if (reply_group_id > 0) {
+            rpc_client_.send_group_forward_msg(reply_group_id, nodes);
+        } else {
+            rpc_client_.send_private_forward_msg(sender_user_id, nodes);
+        }
+    };
+
+    if (!db_.is_admin(sender_user_id)) {
+        send_reply("✕ | 权限不足：仅限管理员设置群歌单");
+        return true;
+    }
+
+    // 检查是否有未完成的交互选择
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        auto now = std::chrono::steady_clock::now();
+        if (reply_group_id > 0) {
+            auto it = pending_selections_.find(reply_group_id);
+            if (it != pending_selections_.end()) {
+                if (now <= it->second.expire_at) {
+                    send_reply("𝐢 | 请先完成或回复「取消」当前操作");
+                    return true;
+                }
+                pending_selections_.erase(it);
+            }
+        } else {
+            auto it = pending_private_selections_.find(sender_user_id);
+            if (it != pending_private_selections_.end()) {
+                if (now <= it->second.expire_at) {
+                    send_reply("𝐢 | 请先完成或回复「取消」当前操作");
+                    return true;
+                }
+                pending_private_selections_.erase(it);
+            }
+        }
+    }
+
+    bool single_mode = db_.is_single_group_mode();
+    int64_t target_group = 0;
+    std::string rest = trim(arg_text);
+
+    if (single_mode) {
+        target_group = (reply_group_id > 0) ? reply_group_id : db_.get_single_group_id();
+        if (target_group <= 0) {
+            send_reply("✕ | 当前处于单群模式但尚未绑定保留群号，请先发送 /单群模式 设置群号");
+            return true;
+        }
+    } else {
+        if (rest.empty()) {
+            send_reply("𝐢 | 用法：/群歌单 <QQ群号> [音乐平台] <歌单名>");
+            return true;
+        }
+        std::istringstream iss(rest);
+        std::string gid_token;
+        iss >> gid_token;
+        bool all_digits = !gid_token.empty() && std::all_of(gid_token.begin(), gid_token.end(), [](unsigned char c) {
+            return std::isdigit(c) != 0;
+        });
+        if (all_digits) {
+            try {
+                target_group = std::stoll(gid_token);
+            } catch (...) {
+                target_group = 0;
+            }
+        }
+        if (!all_digits || target_group <= 10000) {
+            send_reply("𝐢 | 用法：/群歌单 <QQ群号> [音乐平台] <歌单名>");
+            return true;
+        }
+        if (!is_bot_in_group(target_group)) {
+            send_reply("✕ | 机器人未入群，无法为该群设置群歌单");
+            return true;
+        }
+        rest = trim(rest.substr(gid_token.size()));
+    }
+
+    if (rest.empty()) {
+        send_reply(single_mode
+            ? "𝐢 | 用法：/群歌单 [音乐平台] <歌单名>"
+            : "𝐢 | 用法：/群歌单 <QQ群号> [音乐平台] <歌单名>");
+        return true;
+    }
+
+    // 解析可选音乐平台参数
+    std::string platform = "netease";
+    {
+        std::istringstream iss(rest);
+        std::string first_tok;
+        iss >> first_tok;
+        std::string parsed_plat = parse_optional_platform_token(first_tok);
+        if (!parsed_plat.empty()) {
+            platform = parsed_plat;
+            rest = trim(rest.substr(first_tok.size()));
+        }
+    }
+
+    std::string playlist_name = strip_surrounding_quotes(rest);
+    if (playlist_name.empty()) {
+        send_reply(single_mode
+            ? "𝐢 | 用法：/群歌单 [音乐平台] <歌单名>"
+            : "𝐢 | 用法：/群歌单 <QQ群号> [音乐平台] <歌单名>");
+        return true;
+    }
+
+    if (platform != "netease") {
+        send_reply("✕ | 暂不支持 " + get_platform_full_name(platform) + " 歌单管理（当前仅支持网易云音乐）");
+        return true;
+    }
+
+    // 查询目标群绑定的网易云账号
+    auto acc_opt = db_.get_group_netease_account(target_group);
+    if (!acc_opt.has_value() || acc_opt->cookie.empty()) {
+        send_reply("✕ | 该群尚未登录网易云音乐账号，请先使用 /登录 进行授权");
+        return true;
+    }
+
+    int64_t uid = acc_opt->account_uid;
+    if (uid <= 0) {
+        auto status = netease_->check_login_status(acc_opt->cookie);
+        if (!status.is_logged_in || status.user_id <= 0) {
+            send_reply("✕ | 网易云账号登录态已失效，请重新 /登录");
+            return true;
+        }
+        uid = status.user_id;
+    }
+
+    auto all_playlists = netease_->get_user_playlists(uid, acc_opt->cookie);
+    std::vector<PlaylistInfo> matched;
+    for (const auto& p : all_playlists) {
+        if (p.name == playlist_name) {
+            matched.push_back(p);
+        }
+    }
+
+    if (matched.empty()) {
+        // 当前账号没有该名字的歌单 -> 默认创建一个新歌单
+        auto created = netease_->create_playlist(playlist_name, acc_opt->cookie);
+        if (!created.has_value() || created->id <= 0) {
+            send_reply("✕ | 创建歌单「" + playlist_name + "」失败，请检查网易云账号状态或稍后重试");
+            return true;
+        }
+        db_.set_group_playlist(target_group, platform, created->id, created->name);
+        send_reply("➥ | 当前账号未找到同名歌单，已自动创建并设为群歌单：「" + created->name + "」（" + get_platform_full_name(platform) + "）");
+        return true;
+    }
+
+    if (matched.size() == 1) {
+        db_.set_group_playlist(target_group, platform, matched[0].id, matched[0].name);
+        send_reply("➥ | 已将群歌单设置为：「" + matched[0].name + "」（" + get_platform_full_name(platform) + "）");
+        return true;
+    }
+
+    // 多个重名歌单 -> 构造合并转发卡片供管理员单选
+    std::vector<bot::protocol::ForwardNode> nodes;
+    for (size_t i = 0; i < matched.size(); ++i) {
+        auto& pl = matched[i];
+        auto previews = netease_->get_playlist_preview_tracks(pl.id, 2, acc_opt->cookie);
+        pl.preview_tracks = previews;
+
+        std::string content = pl.name;
+        if (!pl.cover_url.empty()) {
+            content += "\n[CQ:image,file=" + pl.cover_url + "]";
+        }
+        if (previews.empty()) {
+            content += "\n<暂无音乐>";
+        } else {
+            for (size_t j = 0; j < previews.size() && j < 2; ++j) {
+                const auto& tr = previews[j];
+                std::string artist_disp = truncate_artist_preview(tr.artist_name, 18);
+                content += "\n" + std::to_string(j + 1) + ". ";
+                if (!artist_disp.empty()) {
+                    content += artist_disp + " - " + tr.name;
+                } else {
+                    content += tr.name;
+                }
+            }
+        }
+
+        bot::protocol::ForwardNode node;
+        node.data.name = "候选歌单 #" + std::to_string(i + 1);
+        node.data.uin = "2854196306";
+        node.data.content = std::move(content);
+        nodes.push_back(std::move(node));
+    }
+
+    send_forward(nodes);
+    send_reply("❐ | 找到多个重名歌单，请回复序号进行单选（不可多选），或回复「取消」中止操作");
+
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        PendingSelection sel;
+        sel.user_id = sender_user_id;
+        sel.target_group = target_group;
+        sel.type = PendingType::SelectPlaylist;
+        sel.platform = platform;
+        sel.playlist_candidates = std::move(matched);
+        sel.expire_at = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        if (reply_group_id > 0) {
+            pending_selections_[reply_group_id] = std::move(sel);
+        } else {
+            pending_private_selections_[sender_user_id] = std::move(sel);
+        }
+    }
+    return true;
 }
 
 bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& event) {
@@ -1688,6 +2218,94 @@ bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& e
         }
     }
 
+    // 7. 指令：/群歌单 [群号] [音乐平台] <歌单名> (仅管理员)
+    if (text == "/群歌单" || text == ".群歌单" ||
+        text.rfind("/群歌单 ", 0) == 0 || text.rfind(".群歌单 ", 0) == 0 ||
+        text.rfind("/群歌单\t", 0) == 0 || text.rfind(".群歌单\t", 0) == 0) {
+        std::string prefix = (text[0] == '/') ? "/群歌单" : ".群歌单";
+        std::string arg = trim(text.substr(prefix.length()));
+        return handle_group_playlist_command(event.user_id, event.group_id, arg);
+    }
+
+    // 8. 指令：/添加音乐 <关键词> (普通群成员可用)
+    if (text == "/添加音乐" || text == ".添加音乐" ||
+        text.rfind("/添加音乐 ", 0) == 0 || text.rfind(".添加音乐 ", 0) == 0 ||
+        text.rfind("/添加音乐\t", 0) == 0 || text.rfind(".添加音乐\t", 0) == 0) {
+        auto pl_opt = db_.get_group_playlist(event.group_id);
+        if (!pl_opt.has_value()) {
+            rpc_client_.send_group_msg(event.group_id, "✕ | 当前群尚未设置群歌单，请管理员先使用 /群歌单 进行设置");
+            return true;
+        }
+
+        std::string prefix = (text[0] == '/') ? "/添加音乐" : ".添加音乐";
+        std::string keyword = trim(text.substr(prefix.length()));
+        if (keyword.empty()) {
+            rpc_client_.send_group_msg(event.group_id, "𝐢 | 用法：/添加音乐 <关键词>");
+            return true;
+        }
+
+        // 检查是否有正在进行的交互选择
+        {
+            std::lock_guard<std::mutex> lock(pending_mutex_);
+            auto it = pending_selections_.find(event.group_id);
+            if (it != pending_selections_.end()) {
+                if (std::chrono::steady_clock::now() <= it->second.expire_at) {
+                    rpc_client_.send_group_msg(event.group_id, "𝐢 | 请先完成或回复「取消」当前操作");
+                    return true;
+                }
+                pending_selections_.erase(it);
+            }
+        }
+
+        auto acc_opt = db_.get_group_netease_account(event.group_id);
+        std::string cookie = acc_opt.has_value() ? acc_opt->cookie : "";
+
+        auto songs = netease_->search_songs(keyword, 5, cookie);
+        if (songs.empty()) {
+            rpc_client_.send_group_msg(event.group_id, "𝐢 | 未搜索到相关音乐，请更换关键词重试");
+            return true;
+        }
+
+        std::vector<bot::protocol::ForwardNode> nodes;
+        for (size_t i = 0; i < songs.size(); ++i) {
+            const auto& s = songs[i];
+            std::string content = s.name + "\n";
+            if (!s.album_name.empty()) {
+                content += s.artist_name + " - " + s.album_name;
+            } else {
+                content += s.artist_name;
+            }
+            if (!s.pic_url.empty()) {
+                content += "\n[CQ:image,file=" + s.pic_url + "]";
+            }
+
+            bot::protocol::ForwardNode node;
+            node.data.name = "候选音乐 #" + std::to_string(i + 1);
+            node.data.uin = "2854196306";
+            node.data.content = std::move(content);
+            nodes.push_back(std::move(node));
+        }
+
+        rpc_client_.send_group_forward_msg(event.group_id, nodes);
+        rpc_client_.send_group_msg(event.group_id,
+            "❐ | 请回复序号选择要添加到「" + pl_opt->playlist_name + "」的音乐（支持多选，如 1 3 或 all），或回复「取消」中止操作");
+
+        {
+            std::lock_guard<std::mutex> lock(pending_mutex_);
+            PendingSelection sel;
+            sel.user_id = event.user_id;
+            sel.target_group = event.group_id;
+            sel.type = PendingType::AddSong;
+            sel.platform = pl_opt->platform;
+            sel.playlist_id = pl_opt->playlist_id;
+            sel.playlist_name = pl_opt->playlist_name;
+            sel.song_candidates = std::move(songs);
+            sel.expire_at = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            pending_selections_[event.group_id] = std::move(sel);
+        }
+        return true;
+    }
+
     return false;
 }
 
@@ -1809,6 +2427,11 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
         }
     }
 
+    // 0.8 检查并处理私聊中的 /群歌单 重名歌单单选
+    if (handle_private_playlist_selection(event.user_id, text)) {
+        return true;
+    }
+
     // 1. 取消正在进行的扫码登录
     if (text == "取消" || text == "/取消" || text == ".取消" || text == "cancel" || text == "/cancel") {
         if (qr_session_ && qr_session_->user_id == event.user_id) {
@@ -1842,10 +2465,19 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
                           text.rfind("/退出登录", 0) == 0 || text.rfind(".退出登录", 0) == 0 ||
                           text.rfind("/注销", 0) == 0 || text.rfind(".注销", 0) == 0 ||
                           text.rfind("/logout", 0) == 0 || text.rfind(".logout", 0) == 0);
+    bool is_playlist_cmd = (text == "/群歌单" || text == ".群歌单" ||
+                            text.rfind("/群歌单 ", 0) == 0 || text.rfind(".群歌单 ", 0) == 0 ||
+                            text.rfind("/群歌单\t", 0) == 0 || text.rfind(".群歌单\t", 0) == 0);
 
     // 若不是本模块支持的私聊指令，直接放行
-    if (!is_admin_cmd && !is_single_mode_cmd && !is_multi_mode_cmd && !is_share_cmd && !is_login_cmd && !is_status_cmd && !is_logout_cmd) {
+    if (!is_admin_cmd && !is_single_mode_cmd && !is_multi_mode_cmd && !is_share_cmd && !is_login_cmd && !is_status_cmd && !is_logout_cmd && !is_playlist_cmd) {
         return false;
+    }
+
+    if (is_playlist_cmd) {
+        std::string prefix = (text[0] == '/') ? "/群歌单" : ".群歌单";
+        std::string arg = trim(text.substr(prefix.length()));
+        return handle_group_playlist_command(event.user_id, 0, arg);
     }
 
     // 2. 超级管理员首登机制：若当前数据库无任何管理员，首位发送 /登录 或 /管理员 的私聊用户静默成为初始超级管理员
@@ -1986,13 +2618,15 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
                 help += "┃• /登录 - 扫码登录保留群网易云账号\n";
                 help += "┃• /登录 <Cookie> - 导入保留群Cookie凭据\n";
                 help += "┃• /账号状态 - 查看网易云登录态\n";
-                help += "┃• /退出登录 - 退出网易云登录";
+                help += "┃• /退出登录 - 退出网易云登录\n";
+                help += "┃• /群歌单 [平台] <歌单名> - 设置群歌单";
             } else {
                 help += "┃• /登录 <QQ群号> - 扫码为指定群登录网易云\n";
                 help += "┃• /登录 <QQ群号> <Cookie> - 导入Cookie凭据\n";
                 help += "┃• /账号状态 <QQ群号> - 查看群网易云登录态\n";
                 help += "┃• /退出登录 <QQ群号> - 退出群网易云登录\n";
-                help += "┃• /共享账号 <dest群> <src群> - 跨群共享账号";
+                help += "┃• /共享账号 <dest群> <src群> - 跨群共享账号\n";
+                help += "┃• /群歌单 <QQ群号> [平台] <歌单名> - 设置群歌单";
             }
             rpc_client_.send_private_msg(event.user_id, help);
             return true;

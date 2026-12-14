@@ -366,6 +366,101 @@ struct CommonCodeResponseJson {
     int code{0};
 };
 
+struct UserPlaylistItemJson {
+    int64_t id{0};
+    std::string name;
+    std::optional<std::string> coverImgUrl;
+    int64_t userId{0};
+    int trackCount{0};
+};
+
+struct UserPlaylistResponseJson {
+    int code{0};
+    std::vector<UserPlaylistItemJson> playlist;
+};
+
+struct PlaylistDetailTrackJson {
+    int64_t id{0};
+    std::string name;
+    std::vector<AlbumArtistItemJson> ar;
+    std::vector<AlbumArtistItemJson> artists;
+};
+
+struct PlaylistDetailBodyJson {
+    int64_t id{0};
+    std::string name;
+    std::optional<std::string> coverImgUrl;
+    std::vector<PlaylistDetailTrackJson> tracks;
+};
+
+struct PlaylistDetailResponseJson {
+    int code{0};
+    std::optional<PlaylistDetailBodyJson> playlist;
+};
+
+struct CreatePlaylistResponseJson {
+    int code{0};
+    int64_t id{0};
+    std::optional<UserPlaylistItemJson> playlist;
+};
+
+struct SongSearchAlbumJson {
+    std::string name;
+    std::optional<std::string> picUrl;
+};
+
+struct SongSearchEntryJson {
+    int64_t id{0};
+    std::string name;
+    std::vector<AlbumArtistItemJson> ar;
+    std::vector<AlbumArtistItemJson> artists;
+    std::optional<SongSearchAlbumJson> al;
+    std::optional<SongSearchAlbumJson> album;
+};
+
+struct SongSearchResultJson {
+    std::vector<SongSearchEntryJson> songs;
+};
+
+struct SongSearchResponseJson {
+    int code{0};
+    std::optional<SongSearchResultJson> result;
+};
+
+struct ManipulateTracksResponseJson {
+    int code{0};
+    int status{0};
+    struct Body {
+        int code{0};
+    };
+    std::optional<Body> body;
+};
+
+std::string json_escape_str(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    return out;
+}
+
 std::string get_artists_display_name(const std::optional<AlbumArtistItemJson>& single_artist,
                                      const std::vector<AlbumArtistItemJson>& artists) {
     if (!artists.empty()) {
@@ -1048,6 +1143,226 @@ LoginStatus NeteaseClient::check_login_status(const std::string& cookie) {
         status.is_vip = (vt > 0);
     }
     return status;
+}
+
+std::vector<PlaylistInfo> NeteaseClient::get_user_playlists(int64_t uid, const std::string& cookie) {
+    if (mock_user_playlists_.has_value()) {
+        return *mock_user_playlists_;
+    }
+
+    std::vector<PlaylistInfo> results;
+    if (uid <= 0) return results;
+
+    std::string eff_cookie = !cookie.empty() ? cookie : cookie_;
+    std::string json_body;
+    if (!custom_api_base_.empty()) {
+        std::string url = custom_api_base_ + "/user/playlist?uid=" + std::to_string(uid) + "&limit=1000&offset=0";
+        json_body = http_get(url);
+    } else {
+        std::string payload = "{\"uid\":" + std::to_string(uid) + ",\"limit\":1000,\"offset\":0,\"includeVideo\":true,\"csrf_token\":\"\"}";
+        json_body = weapi_post("https://music.163.com/weapi/user/playlist", payload, eff_cookie);
+    }
+
+    if (json_body.empty()) return results;
+
+    detail::UserPlaylistResponseJson resp;
+    auto ec = glz::read<bot::protocol::glaze_opts>(resp, json_body);
+    if (ec || (resp.code != 200 && resp.code != 0)) {
+        std::cerr << "[NeteaseClient] get_user_playlists failed (code: " << resp.code << ")" << std::endl;
+        return results;
+    }
+
+    for (const auto& p : resp.playlist) {
+        // 仅保留当前账号自建的歌单，收藏别人的歌单无权加歌
+        if (p.userId != uid) continue;
+        PlaylistInfo info;
+        info.id = p.id;
+        info.name = p.name;
+        if (p.coverImgUrl) info.cover_url = *p.coverImgUrl;
+        info.creator_uid = p.userId;
+        info.track_count = p.trackCount;
+        results.push_back(std::move(info));
+    }
+    return results;
+}
+
+std::vector<PlaylistTrackPreview> NeteaseClient::get_playlist_preview_tracks(int64_t playlist_id, int limit, const std::string& cookie) {
+    if (mock_user_playlists_.has_value()) {
+        for (const auto& p : *mock_user_playlists_) {
+            if (p.id == playlist_id) {
+                if (static_cast<int>(p.preview_tracks.size()) <= limit) {
+                    return p.preview_tracks;
+                }
+                return std::vector<PlaylistTrackPreview>(p.preview_tracks.begin(), p.preview_tracks.begin() + limit);
+            }
+        }
+        return {};
+    }
+
+    std::vector<PlaylistTrackPreview> tracks;
+    if (playlist_id <= 0 || limit <= 0) return tracks;
+
+    std::string eff_cookie = !cookie.empty() ? cookie : cookie_;
+    std::string json_body;
+    if (!custom_api_base_.empty()) {
+        std::string url = custom_api_base_ + "/playlist/detail?id=" + std::to_string(playlist_id);
+        json_body = http_get(url);
+    } else {
+        std::string payload = "{\"id\":" + std::to_string(playlist_id) + ",\"n\":" + std::to_string(limit) + ",\"s\":0,\"csrf_token\":\"\"}";
+        json_body = weapi_post("https://music.163.com/weapi/v6/playlist/detail", payload, eff_cookie);
+    }
+
+    if (json_body.empty()) return tracks;
+
+    detail::PlaylistDetailResponseJson resp;
+    auto ec = glz::read<bot::protocol::glaze_opts>(resp, json_body);
+    if (ec || !resp.playlist.has_value()) {
+        return tracks;
+    }
+
+    for (const auto& t : resp.playlist->tracks) {
+        if (static_cast<int>(tracks.size()) >= limit) break;
+        PlaylistTrackPreview item;
+        item.id = t.id;
+        item.name = t.name;
+        const auto& arts = !t.ar.empty() ? t.ar : t.artists;
+        item.artist_name = detail::truncate_utf8(detail::get_artists_display_name(std::nullopt, arts), 18);
+        tracks.push_back(std::move(item));
+    }
+    return tracks;
+}
+
+std::optional<PlaylistInfo> NeteaseClient::create_playlist(const std::string& name, const std::string& cookie) {
+    if (mock_create_playlist_) {
+        return mock_create_playlist_(name);
+    }
+    if (name.empty()) return std::nullopt;
+
+    std::string eff_cookie = !cookie.empty() ? cookie : cookie_;
+    std::string json_body;
+    if (!custom_api_base_.empty()) {
+        std::string url = custom_api_base_ + "/playlist/create?name=" + url_encode(name);
+        json_body = http_get(url);
+    } else {
+        std::string payload = "{\"name\":\"" + detail::json_escape_str(name) + "\",\"privacy\":0,\"type\":\"NORMAL\",\"csrf_token\":\"\"}";
+        json_body = weapi_post("https://music.163.com/weapi/playlist/create", payload, eff_cookie);
+    }
+
+    if (json_body.empty()) return std::nullopt;
+
+    detail::CreatePlaylistResponseJson resp;
+    auto ec = glz::read<bot::protocol::glaze_opts>(resp, json_body);
+    if (ec || (resp.code != 200 && resp.code != 0)) {
+        std::cerr << "[NeteaseClient] create_playlist failed (code: " << resp.code << ")" << std::endl;
+        return std::nullopt;
+    }
+
+    PlaylistInfo info;
+    info.id = (resp.playlist && resp.playlist->id > 0) ? resp.playlist->id : resp.id;
+    info.name = (resp.playlist && !resp.playlist->name.empty()) ? resp.playlist->name : name;
+    if (resp.playlist && resp.playlist->coverImgUrl) {
+        info.cover_url = *resp.playlist->coverImgUrl;
+    }
+    if (resp.playlist) {
+        info.creator_uid = resp.playlist->userId;
+        info.track_count = resp.playlist->trackCount;
+    }
+    if (info.id <= 0) return std::nullopt;
+    return info;
+}
+
+std::vector<SongSearchItem> NeteaseClient::search_songs(const std::string& keyword, int limit, const std::string& cookie) {
+    if (mock_search_songs_.has_value()) {
+        if (static_cast<int>(mock_search_songs_->size()) <= limit) {
+            return *mock_search_songs_;
+        }
+        return std::vector<SongSearchItem>(mock_search_songs_->begin(), mock_search_songs_->begin() + limit);
+    }
+
+    std::vector<SongSearchItem> results;
+    if (keyword.empty() || limit <= 0) return results;
+
+    std::string json_body;
+    if (!custom_api_base_.empty()) {
+        std::string url = custom_api_base_ + "/cloudsearch?keywords=" + url_encode(keyword) + "&type=1&limit=" + std::to_string(limit);
+        json_body = http_get(url);
+    } else {
+        std::string url = "https://music.163.com/api/cloudsearch/pc?s=" + url_encode(keyword)
+                        + "&type=1&limit=" + std::to_string(limit) + "&offset=0";
+        json_body = http_get(url);
+    }
+
+    detail::SongSearchResponseJson resp;
+    auto ec = glz::read<bot::protocol::glaze_opts>(resp, json_body);
+    if ((ec || !resp.result.has_value() || resp.result->songs.empty()) && custom_api_base_.empty()) {
+        std::string fallback_url = "https://music.163.com/api/search/get/web?csrf_token=&s=" + url_encode(keyword)
+                                 + "&type=1&limit=" + std::to_string(limit) + "&offset=0";
+        json_body = http_get(fallback_url);
+        resp = {};
+        ec = glz::read<bot::protocol::glaze_opts>(resp, json_body);
+    }
+
+    if (ec || !resp.result.has_value()) {
+        return results;
+    }
+
+    for (const auto& s : resp.result->songs) {
+        if (static_cast<int>(results.size()) >= limit) break;
+        SongSearchItem item;
+        item.id = s.id;
+        item.name = s.name;
+        const auto& arts = !s.ar.empty() ? s.ar : s.artists;
+        item.artist_name = detail::get_artists_display_name(std::nullopt, arts);
+        const auto& alb = s.al ? s.al : s.album;
+        if (alb) {
+            item.album_name = alb->name;
+            if (alb->picUrl) item.pic_url = *alb->picUrl;
+        }
+        results.push_back(std::move(item));
+    }
+    return results;
+}
+
+AddTrackResult NeteaseClient::add_song_to_playlist(int64_t playlist_id, int64_t song_id, const std::string& cookie) {
+    if (mock_add_song_) {
+        return mock_add_song_(playlist_id, song_id);
+    }
+    if (playlist_id <= 0 || song_id <= 0) return AddTrackResult::Failed;
+
+    std::string eff_cookie = !cookie.empty() ? cookie : cookie_;
+    std::string json_body;
+    if (!custom_api_base_.empty()) {
+        std::string url = custom_api_base_ + "/playlist/tracks?op=add&pid=" + std::to_string(playlist_id)
+                        + "&tracks=" + std::to_string(song_id);
+        json_body = http_get(url);
+    } else {
+        std::string payload = "{\"op\":\"add\",\"pid\":" + std::to_string(playlist_id)
+                            + ",\"trackIds\":\"[" + std::to_string(song_id) + "]\",\"imme\":\"true\",\"csrf_token\":\"\"}";
+        json_body = weapi_post("https://music.163.com/weapi/playlist/manipulate/tracks", payload, eff_cookie);
+    }
+
+    if (json_body.empty()) return AddTrackResult::Failed;
+
+    detail::ManipulateTracksResponseJson resp;
+    auto ec = glz::read<bot::protocol::glaze_opts>(resp, json_body);
+    if (ec) return AddTrackResult::Failed;
+
+    int code = resp.code;
+    if (resp.body.has_value() && resp.body->code != 0) {
+        code = resp.body->code;
+    } else if (resp.status != 0 && code == 0) {
+        code = resp.status;
+    }
+
+    if (code == 200) {
+        return AddTrackResult::Added;
+    }
+    if (code == 502) {
+        return AddTrackResult::AlreadyExists;
+    }
+    std::cerr << "[NeteaseClient] add_song_to_playlist failed (playlist=" << playlist_id
+              << ", song=" << song_id << ", code=" << code << ")" << std::endl;
+    return AddTrackResult::Failed;
 }
 
 std::string NeteaseClient::weapi_post(const std::string& url, const std::string& json_payload, const std::string& cookie) {

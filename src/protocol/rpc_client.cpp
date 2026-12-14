@@ -337,6 +337,40 @@ public:
         return echo;
     }
 
+    std::string send_private_forward_msg(int64_t user_id,
+                                         const std::vector<ForwardNode>& nodes,
+                                         SendGroupMsgCallback callback) {
+        std::string echo = generate_uuid();
+
+        if (callback) {
+            std::lock_guard<std::mutex> lock(pending_mutex_);
+            pending_requests_[echo] = PendingEntry{.callback = std::move(callback), .channel = nullptr};
+        }
+
+        std::vector<ForwardNode> final_nodes = nodes;
+        if (inline_image_base64_.load()) {
+            for (auto& node : final_nodes) {
+                node.data.content = inline_cq_images_in_text(node.data.content);
+            }
+        }
+
+        SendPrivateForwardMsgAction action{
+            .params = {
+                .user_id = user_id,
+                .messages = std::move(final_nodes)
+            },
+            .echo = echo
+        };
+
+        if (auto json = glz::write_json(action)) {
+            send_fn_(*json);
+        } else {
+            std::cerr << "[RpcClient] Failed to serialize SendPrivateForwardMsgAction" << std::endl;
+        }
+
+        return echo;
+    }
+
     net::awaitable<SendGroupMsgResult> send_group_forward_msg_async(
         int64_t group_id,
         const std::vector<ForwardNode>& nodes,
@@ -528,6 +562,12 @@ std::string RpcClient::send_group_forward_msg(int64_t group_id,
                                              const std::vector<ForwardNode>& nodes,
                                              SendGroupMsgCallback callback) {
     return impl_->send_group_forward_msg(group_id, nodes, std::move(callback));
+}
+
+std::string RpcClient::send_private_forward_msg(int64_t user_id,
+                                               const std::vector<ForwardNode>& nodes,
+                                               SendGroupMsgCallback callback) {
+    return impl_->send_private_forward_msg(user_id, nodes, std::move(callback));
 }
 
 boost::asio::awaitable<SendGroupMsgResult> RpcClient::send_group_forward_msg_async(
