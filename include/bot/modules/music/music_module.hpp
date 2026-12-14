@@ -232,6 +232,10 @@ private:
         std::chrono::steady_clock::time_point expire_at;
     };
 
+    struct PendingSingleModeConfirm {
+        std::chrono::steady_clock::time_point expire_at;
+    };
+
     boost::asio::io_context& ioc_;
     bot::protocol::RpcClient& rpc_client_;
     MusicDatabase db_;
@@ -250,6 +254,7 @@ private:
 
     mutable std::mutex shares_mutex_;
     std::unordered_map<int64_t, PendingShareConfirm> pending_shares_; // user_id -> PendingShareConfirm
+    std::unordered_map<int64_t, PendingSingleModeConfirm> pending_single_modes_; // user_id -> PendingSingleModeConfirm
 
     mutable std::mutex groups_mutex_;
     std::set<int64_t> known_groups_;

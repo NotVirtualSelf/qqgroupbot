@@ -612,6 +612,40 @@ public:
      */
     std::vector<int64_t> get_all_known_groups();
 
+    /**
+     * @brief 查询当前是否处于单群模式 (默认 true，可通过 /单群模式 与 /多群模式 切换)
+     * @return bool true 表示单群模式，false 表示多群模式
+     */
+    bool is_single_group_mode();
+
+    /**
+     * @brief 设置单群模式 / 多群模式并持久化至 bot_configs
+     * @param single_mode true 表示单群模式，false 表示多群模式
+     * @return bool 成功返回 true
+     */
+    bool set_single_group_mode(bool single_mode);
+
+    /**
+     * @brief 获取单群模式下绑定的唯一允许使用的 QQ 群号 (未设置则返回 0)
+     * @return int64_t 保留的 QQ 群号，0 表示尚未绑定
+     */
+    int64_t get_single_group_id();
+
+    /**
+     * @brief 设置单群模式下保留使用的 QQ 群号并持久化至 bot_configs
+     * @param group_id 要保留的 QQ 群号
+     * @return bool 成功返回 true
+     */
+    bool set_single_group_id(int64_t group_id);
+
+    /**
+     * @brief 判断指定群聊当前是否允许使用机器人
+     * @details 多群模式下允许所有有效群号 (>0)；单群模式下仅允许等于 single_group_id (>0) 的群聊
+     * @param group_id 群号
+     * @return bool 允许返回 true，否则返回 false
+     */
+    bool is_group_allowed(int64_t group_id);
+
 private:
     std::string db_path_;
     sqlite3* db_{nullptr};

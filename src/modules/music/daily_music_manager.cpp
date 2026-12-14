@@ -326,10 +326,12 @@ bool DailyMusicManager::execute_push(const std::shared_ptr<IDailyRecommender>& r
 
     std::vector<int64_t> groups;
     if (target_group != 0) {
-        groups.push_back(target_group);
+        if (db_.is_group_allowed(target_group)) {
+            groups.push_back(target_group);
+        }
     } else {
-        groups = db_.get_daily_music_groups();
-        if (groups.empty()) {
+        auto raw_groups = db_.get_daily_music_groups();
+        if (raw_groups.empty()) {
             // 如果尚未配置具体开启群，后备使用所有已关注过艺术家的群
             std::set<int64_t> unique_gids;
             auto artists = db_.get_all_unique_artists();
@@ -337,7 +339,12 @@ bool DailyMusicManager::execute_push(const std::shared_ptr<IDailyRecommender>& r
                 auto gids = db_.get_subscribers_for_artist(a.artist_id, a.platform);
                 unique_gids.insert(gids.begin(), gids.end());
             }
-            groups.assign(unique_gids.begin(), unique_gids.end());
+            raw_groups.assign(unique_gids.begin(), unique_gids.end());
+        }
+        for (int64_t gid : raw_groups) {
+            if (db_.is_group_allowed(gid)) {
+                groups.push_back(gid);
+            }
         }
     }
 
@@ -360,7 +367,7 @@ bool DailyMusicManager::execute_push(const std::shared_ptr<IDailyRecommender>& r
             continue;
         }
 
-        // 查询该群绑定的账号 (自持或共享) 与分配的日推槽位
+        // 按群号查询该群绑定的账号与分配的槽位
         auto acc_opt = db_.get_group_netease_account(gid);
         int64_t acc_uid = acc_opt.has_value() ? acc_opt->account_uid : 0;
         int slot = acc_opt.has_value() ? acc_opt->recommend_slot : 0;
@@ -524,6 +531,9 @@ bool DailyMusicManager::execute_eval(const std::shared_ptr<IDailyRecommender>& r
     // 评价数据不互通：各群独立展示本群评价数据，独立结算
     for (const auto& rec : unevaluated) {
         if (target_group != 0 && rec.group_id != target_group) {
+            continue;
+        }
+        if (!db_.is_group_allowed(rec.group_id)) {
             continue;
         }
 

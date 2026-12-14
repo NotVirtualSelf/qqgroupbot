@@ -161,6 +161,7 @@ int main() {
 
         MusicModule module(ioc, rpc, ":memory:", std::chrono::minutes(20));
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
 
         // 验证弃用命令已被移除：/关注艺术家 和 /取关艺术家 不再匹配
         bot::protocol::GroupMessageEvent ev_legacy_follow;
@@ -326,6 +327,7 @@ int main() {
 
         MusicModule module(ioc, rpc, db_file, std::chrono::minutes(20));
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
 
         bot::protocol::GroupMessageEvent ev_list;
         ev_list.group_id = 7777;
@@ -374,6 +376,7 @@ int main() {
 
         MusicModule module(ioc, rpc, ":memory:", std::chrono::minutes(20));
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
 
         // 发起 /关注 周杰伦
         bot::protocol::GroupMessageEvent ev_fol;
@@ -473,6 +476,7 @@ int main() {
 
         MusicModule module(ioc, rpc, db_file, std::chrono::minutes(20));
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
 
         // 发起取关周杰伦，命中 2 位同名艺术家，应触发冲突转发卡片与提示
         bot::protocol::GroupMessageEvent ev_unsub;
@@ -788,6 +792,7 @@ int main() {
 
             MusicModule module(ioc, rpc, db_file, std::chrono::minutes(20));
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 触发检查：最新专辑未在库中，应该触发新专辑推送
             sent_payloads.clear();
@@ -850,6 +855,7 @@ int main() {
 
             MusicModule module(ioc, rpc, db_file, std::chrono::minutes(20));
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 触发检查：由于 "太阳之子" 已经在 1 小时前由网易云平台推送，qq 平台轮询到同名专辑时必须静默跳过！
             sent_payloads.clear();
@@ -899,6 +905,7 @@ int main() {
 
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             bot::protocol::GroupMessageEvent ev;
             ev.group_id = 7788;
@@ -926,6 +933,7 @@ int main() {
             }
             MusicModule module2(ioc, rpc, db_file);
             assert(module2.start());
+            assert(module2.get_database().set_single_group_mode(false));
 
             sent_payloads.clear();
             assert(module2.handle_group_message(ev));
@@ -1005,6 +1013,7 @@ int main() {
 
             MusicModule module(ioc, rpc, db_file, std::chrono::minutes(20));
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 发送 "/关注 qqmusic 周杰伦"
             bot::protocol::GroupMessageEvent ev;
@@ -1258,6 +1267,7 @@ int main() {
 
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 设置机器人自身 QQ 号为 888999111
             rpc.set_self_id(888999111);
@@ -1384,6 +1394,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             bot::protocol::GroupMessageEvent ev;
             ev.group_id = 6666;
@@ -1459,6 +1470,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 模拟网易云日推歌曲
             std::vector<DailySongItem> mock_songs = {
@@ -1564,6 +1576,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 开启群 8888 每日音乐推荐
             assert(module.get_database().set_daily_music_enabled(8888, true));
@@ -1724,6 +1737,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false));
 
             // 模拟群成员在群聊中发送 /登录（静默拦截）
             bot::protocol::GroupMessageEvent ev_group_login;
@@ -1770,7 +1784,7 @@ int main() {
             sent_payloads.clear();
             assert(module.handle_private_message(ev_user_a));
             assert(!sent_payloads.empty());
-            assert(sent_payloads[0].find("┏管理员指令帮助━") != std::string::npos);
+            assert(sent_payloads[0].find("┏管理员指令帮助") != std::string::npos);
 
             // 2. 非管理员用户 B (20002) 私聊发送 /登录，应提示权限不足
             bot::protocol::PrivateMessageEvent ev_user_b;
@@ -1860,6 +1874,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false)); // 切至多群模式验证分群登录流程
 
             // 验证硬性管理员 2165242464 有效
             assert(module.get_database().is_admin(2165242464));
@@ -2038,6 +2053,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false)); // 切至多群模式验证分群 Cookie 导入流程
 
             bot::protocol::GroupMessageEvent ev_grp;
             ev_grp.group_id = 9999;
@@ -2177,6 +2193,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false)); // 切至多群模式验证参数校验
 
             bot::protocol::PrivateMessageEvent ev;
             ev.user_id = 2165242464; // 硬编码管理员
@@ -2241,6 +2258,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false)); // 切至多群模式验证账号共享
 
             // 机器人加入群 20001 和 30001 (1022206916 默认已知)
             module.add_known_group(20001);
@@ -2368,6 +2386,7 @@ int main() {
             std::filesystem::remove(db_file);
             MusicModule module(ioc, rpc, db_file);
             assert(module.start());
+            assert(module.get_database().set_single_group_mode(false)); // 切至多群模式验证槽位映射
 
             module.add_known_group(1022206916);
             module.add_known_group(888888);
@@ -2519,6 +2538,7 @@ int main() {
         std::filesystem::remove(db_file);
         MusicModule module(ioc, rpc, db_file);
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
 
         bot::protocol::GroupMessageEvent ev;
         ev.group_id = 9988;
@@ -2719,6 +2739,7 @@ int main() {
         std::filesystem::remove(db_file);
         MusicModule module(ioc, rpc, db_file);
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false)); // 切至多群模式验证线性探测槽位与上限
 
         // 11.1 管理员权限拦截与普通人放行测试
         int64_t normal_user = 999;
@@ -2858,6 +2879,7 @@ int main() {
         std::filesystem::remove(db_file);
         MusicModule module(ioc, rpc, db_file);
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
 
         int64_t test_group = 777777;
         module.add_known_group(test_group);
@@ -3132,6 +3154,7 @@ int main() {
 
         MusicModule module(ioc, rpc, db_file);
         assert(module.start());
+        assert(module.get_database().set_single_group_mode(false));
         assert(module.get_database().set_daily_music_enabled(666666, true));
 
         std::vector<DailySongItem> mock_songs = {
@@ -3180,6 +3203,235 @@ int main() {
 
         std::filesystem::remove(db_file);
         std::cout << "[Test 13] NeroNet protocol compatibility, forward music fallback & image base64 inlining verified!" << std::endl;
+    }
+
+    // 14. 验证单群模式 / 多群模式切换（默认单群模式、免群号私聊命令、禁用 /共享账号、仅管理员私聊可切换）
+    {
+        std::cout << "\n[Test 14] Testing Single-Group Mode (default) & Multi-Group Mode switching..." << std::endl;
+
+        boost::asio::io_context ioc;
+        std::vector<std::string> sent_payloads;
+        bot::protocol::RpcClient* rpc_ptr = nullptr;
+        bot::protocol::RpcClient rpc(ioc, [&](std::string msg) {
+            sent_payloads.push_back(msg);
+            if (!rpc_ptr) return;
+            auto echo_pos = msg.find("\"echo\":\"");
+            if (echo_pos == std::string::npos) return;
+            std::string echo = msg.substr(echo_pos + 8, 36);
+            std::string reply = R"({"status":"ok","retcode":0,"data":{"message_id":777101},"echo":")" + echo + "\"}";
+            rpc_ptr->handle_response(reply);
+        });
+        rpc_ptr = &rpc;
+
+        std::string db_file = "test_group_mode.db";
+        std::filesystem::remove(db_file);
+
+        MusicModule module(ioc, rpc, db_file);
+        assert(module.start());
+
+        // 14.1 默认即为单群模式且尚未绑定保留群号 -> 不响应任何群消息，私聊 /登录 提示先设置保留群号
+        assert(module.get_database().is_single_group_mode() == true);
+        assert(module.get_database().get_single_group_id() == 0);
+        assert(module.get_database().is_group_allowed(555666) == false);
+
+        bot::protocol::GroupMessageEvent grp_ev;
+        grp_ev.group_id = 555666;
+        grp_ev.user_id = 2165242464;
+        grp_ev.raw_message = "/关注列表";
+        sent_payloads.clear();
+        assert(!module.handle_group_message(grp_ev));
+        assert(sent_payloads.empty());
+
+        bot::protocol::PrivateMessageEvent admin_priv;
+        admin_priv.user_id = 2165242464;
+        admin_priv.raw_message = "/登录";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("尚未绑定保留群号") != std::string::npos);
+
+        // 14.2 预先登记机器人已加入的两个群：555666 与 777888
+        module.add_known_group(555666);
+        module.add_known_group(777888);
+
+        // 14.3 非管理员私聊发送 /单群模式、/多群模式 应提示权限不足
+        bot::protocol::PrivateMessageEvent normal_priv;
+        normal_priv.user_id = 123456;
+        normal_priv.raw_message = "/单群模式";
+        sent_payloads.clear();
+        assert(module.handle_private_message(normal_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("权限不足") != std::string::npos);
+
+        normal_priv.raw_message = "/多群模式";
+        sent_payloads.clear();
+        assert(module.handle_private_message(normal_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("权限不足") != std::string::npos);
+        assert(module.get_database().is_single_group_mode() == true);
+
+        // 14.4 管理员私聊发送 /单群模式 -> 询问保留群号 -> 测试「取消」与非法群号与未入群拦截 -> 绑定 555666
+        admin_priv.raw_message = "/单群模式";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("请输入要保留使用的 QQ 群号") != std::string::npos);
+
+        admin_priv.raw_message = "取消";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("已取消切换单群模式") != std::string::npos);
+        assert(module.get_database().get_single_group_id() == 0);
+
+        // 再次发起 /单群模式
+        admin_priv.raw_message = "/单群模式";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("请输入要保留使用的 QQ 群号") != std::string::npos);
+
+        // 输入非数字格式
+        admin_priv.raw_message = "abc123";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("QQ群号格式错误") != std::string::npos);
+
+        // 输入未入群的群号
+        admin_priv.raw_message = "999888";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("机器人未入群") != std::string::npos);
+
+        // 输入已入群的群号 555666
+        admin_priv.raw_message = "555666";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("已切换至单群模式，仅保留群 555666 使用") != std::string::npos);
+        assert(module.get_database().is_single_group_mode() == true);
+        assert(module.get_database().get_single_group_id() == 555666);
+
+        // 14.5 群聊权限限制验证：仅允许 555666 使用，777888 全部静默忽略
+        grp_ev.group_id = 555666;
+        grp_ev.raw_message = "/关注列表";
+        sent_payloads.clear();
+        assert(module.handle_group_message(grp_ev));
+        assert(!sent_payloads.empty());
+
+        // 保留群发送 /单群模式、/多群模式 仍静默拦截
+        grp_ev.raw_message = "/多群模式";
+        sent_payloads.clear();
+        assert(module.handle_group_message(grp_ev));
+        assert(sent_payloads.empty());
+
+        grp_ev.raw_message = "/单群模式";
+        sent_payloads.clear();
+        assert(module.handle_group_message(grp_ev));
+        assert(sent_payloads.empty());
+
+        // 非保留群 777888 发消息和表情回应均被忽略
+        grp_ev.group_id = 777888;
+        grp_ev.raw_message = "/关注列表";
+        sent_payloads.clear();
+        assert(!module.handle_group_message(grp_ev));
+        assert(sent_payloads.empty());
+
+        bot::protocol::GroupReactionEvent react_ev;
+        react_ev.group_id = 777888;
+        react_ev.user_id = 12345;
+        react_ev.message_id = 777101;
+        react_ev.emoji_id = "478";
+        react_ev.is_add = true;
+        assert(!module.handle_group_reaction(react_ev));
+
+        // 14.6 单群模式下：/共享账号 被停用
+        admin_priv.raw_message = "/共享账号 555666 777888";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("当前为单群模式，已停用 /共享账号") != std::string::npos);
+
+        // 14.7 单群模式下：/登录 <Cookie>、/账号状态、/退出登录 均无需群号，且沿用原数据库分群存储机制 (group_id=555666)
+        module.get_netease_client().set_mock_login_status(
+            LoginStatus{.is_logged_in = true, .user_id = 888666, .nickname = "SingleModeUser", .avatar_url = "", .is_vip = true});
+
+        admin_priv.raw_message = "/登录 MUSIC_U=single_mode_cookie_001;";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("登录成功！") != std::string::npos);
+        assert(sent_payloads[0].find("SingleModeUser") != std::string::npos);
+
+        auto bound_acc = module.get_database().get_group_netease_account(555666);
+        assert(bound_acc.has_value());
+        assert(bound_acc->cookie.find("single_mode_cookie_001") != std::string::npos);
+        assert(bound_acc->account_uid == 888666);
+
+        admin_priv.raw_message = "/账号状态";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("登录态：已登录") != std::string::npos);
+        assert(sent_payloads[0].find("SingleModeUser") != std::string::npos);
+
+        // 14.8 单群模式下日推仅推送至保留群 555666，跳过 777888
+        assert(module.get_database().set_daily_music_enabled(555666, true));
+        assert(module.get_database().set_daily_music_enabled(777888, true));
+        std::vector<DailySongItem> mock_songs = {
+            DailySongItem{.id = 10001, .name = "Bound Group Song", .artist_name = "Artist G", .album_name = "Alb", .pic_url = "", .reason = "日推"}
+        };
+        module.get_netease_client().set_mock_daily_songs(mock_songs);
+        sent_payloads.clear();
+        assert(module.get_daily_manager().trigger_push_now("netease_daily_song", 0));
+        assert(sent_payloads.size() == 1);
+        assert(sent_payloads[0].find("555666") != std::string::npos);
+        assert(sent_payloads[0].find("777888") == std::string::npos);
+
+        // 单群模式下免群号 /退出登录 清除 555666 账号
+        admin_priv.raw_message = "/退出登录";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("已清除网易云账号登录凭据并退出登录") != std::string::npos);
+        assert(!module.get_database().get_group_netease_account(555666).has_value());
+
+        // 14.9 管理员私聊切换至 /多群模式 -> 恢复 777888 使用权限，需群号且启用 /共享账号
+        admin_priv.raw_message = "/多群模式";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("已切换至多群模式") != std::string::npos);
+        assert(module.get_database().is_single_group_mode() == false);
+
+        grp_ev.group_id = 777888;
+        grp_ev.raw_message = "/关注列表";
+        sent_payloads.clear();
+        assert(module.handle_group_message(grp_ev));
+        assert(!sent_payloads.empty());
+
+        admin_priv.raw_message = "/登录";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("𝐢 | 用法：/登录 <QQ群号> [Cookie]") != std::string::npos);
+
+        admin_priv.raw_message = "/共享账号";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("𝐢 | 用法：/共享账号 <dest群号> <src群号>") != std::string::npos);
+
+        // 再通过 /单群模式 切换回保留群 777888
+        admin_priv.raw_message = "/单群模式";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("请输入要保留使用的 QQ 群号") != std::string::npos);
+
+        admin_priv.raw_message = "777888";
+        sent_payloads.clear();
+        assert(module.handle_private_message(admin_priv));
+        assert(sent_payloads[0].find("仅保留群 777888 使用") != std::string::npos);
+        assert(module.get_database().is_single_group_mode() == true);
+        assert(module.get_database().get_single_group_id() == 777888);
+        assert(module.get_database().is_group_allowed(777888) == true);
+        assert(module.get_database().is_group_allowed(555666) == false);
+
+        std::filesystem::remove(db_file);
+        std::cout << "[Test 14] Single-group & Multi-group mode switching verified successfully!" << std::endl;
     }
 
     std::cout << "\n==============================================" << std::endl;

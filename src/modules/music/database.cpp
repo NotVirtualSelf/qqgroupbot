@@ -1651,7 +1651,7 @@ int MusicDatabase::allocate_account_slot(int64_t account_uid, int64_t group_id, 
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!db_ || account_uid <= 0) return 0;
 
-    const char* sql = "SELECT recommend_slot FROM group_netease_accounts WHERE account_uid = ? AND group_id != ?;";
+    const char* sql = "SELECT recommend_slot FROM group_netease_accounts WHERE account_uid = ? AND group_id != ? AND group_id > 0;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
         return -1;
@@ -1925,11 +1925,55 @@ std::vector<int64_t> MusicDatabase::get_all_known_groups() {
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
-            groups.push_back(sqlite3_column_int64(stmt, 0));
+            int64_t gid = sqlite3_column_int64(stmt, 0);
+            if (gid > 0) {
+                groups.push_back(gid);
+            }
         }
         sqlite3_finalize(stmt);
     }
     return groups;
+}
+
+bool MusicDatabase::is_single_group_mode() {
+    std::string mode = get_config("group_mode");
+    if (mode.empty()) {
+        return true; // 默认为单群模式
+    }
+    return (mode != "multi");
+}
+
+bool MusicDatabase::set_single_group_mode(bool single_mode) {
+    return set_config("group_mode", single_mode ? "single" : "multi");
+}
+
+int64_t MusicDatabase::get_single_group_id() {
+    std::string val = get_config("single_group_id");
+    if (val.empty()) {
+        return 0;
+    }
+    try {
+        int64_t gid = std::stoll(val);
+        return gid > 0 ? gid : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+bool MusicDatabase::set_single_group_id(int64_t group_id) {
+    if (group_id <= 0) {
+        return set_config("single_group_id", "");
+    }
+    return set_config("single_group_id", std::to_string(group_id));
+}
+
+bool MusicDatabase::is_group_allowed(int64_t group_id) {
+    if (group_id <= 0) return false;
+    if (!is_single_group_mode()) {
+        return true;
+    }
+    int64_t allowed = get_single_group_id();
+    return (allowed > 0 && group_id == allowed);
 }
 
 } // namespace bot::module::music

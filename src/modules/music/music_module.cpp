@@ -346,6 +346,9 @@ bool MusicModule::handle_group_reaction(const bot::protocol::GroupReactionEvent&
         rpc_client_.set_self_id(event.self_id);
     }
     add_known_group(event.group_id);
+    if (!db_.is_group_allowed(event.group_id)) {
+        return false;
+    }
     if (daily_manager_) {
         daily_manager_->handle_reaction(event);
         return true;
@@ -708,6 +711,9 @@ void MusicModule::check_new_albums_once(int64_t target_group) {
             }
 
             for (int64_t gid : subscriber_groups) {
+                if (!db_.is_group_allowed(gid)) {
+                    continue;
+                }
                 push_queue.push_back(AlbumPushItem{
                     .gid = gid,
                     .intro_text = intro_text,
@@ -1024,6 +1030,9 @@ bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& e
         rpc_client_.set_self_id(event.self_id);
     }
     add_known_group(event.group_id);
+    if (!db_.is_group_allowed(event.group_id)) {
+        return false;
+    }
     std::string text = trim(event.raw_message);
     if (text.empty()) return false;
 
@@ -1037,7 +1046,8 @@ bool MusicModule::handle_group_message(const bot::protocol::GroupMessageEvent& e
 
     if (text == "/管理员" || text == ".管理员" || text == "/admin" || text == ".admin" ||
         text.rfind("/管理员", 0) == 0 || text.rfind(".管理员", 0) == 0 ||
-        text.rfind("/admin", 0) == 0 || text.rfind(".admin", 0) == 0) {
+        text.rfind("/admin", 0) == 0 || text.rfind(".admin", 0) == 0 ||
+        text == "/单群模式" || text == ".单群模式" || text == "/多群模式" || text == ".多群模式") {
         return true;
     }
 
@@ -1737,6 +1747,68 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
         }
     }
 
+    // 0.5 检查并处理 /单群模式 保留群号输入等待状态
+    {
+        bool has_pending_single = false;
+        {
+            std::lock_guard<std::mutex> lock(shares_mutex_);
+            auto it = pending_single_modes_.find(event.user_id);
+            if (it != pending_single_modes_.end()) {
+                if (std::chrono::steady_clock::now() > it->second.expire_at) {
+                    pending_single_modes_.erase(it);
+                } else {
+                    has_pending_single = true;
+                }
+            }
+        }
+
+        if (has_pending_single) {
+            if (text == "取消" || text == "/取消" || text == ".取消" || text == "cancel" || text == "/cancel") {
+                {
+                    std::lock_guard<std::mutex> lock(shares_mutex_);
+                    pending_single_modes_.erase(event.user_id);
+                }
+                rpc_client_.send_private_msg(event.user_id, "➥ | 已取消切换单群模式");
+                return true;
+            }
+            if (!text.empty() && (text[0] == '/' || text[0] == '.')) {
+                // 用户改发了其他指令，清除等待态并放行后续指令解析
+                std::lock_guard<std::mutex> lock(shares_mutex_);
+                pending_single_modes_.erase(event.user_id);
+            } else {
+                bool all_digits = !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) {
+                    return std::isdigit(c) != 0;
+                });
+                int64_t target_group = 0;
+                if (all_digits) {
+                    try {
+                        target_group = std::stoll(text);
+                    } catch (...) {
+                        target_group = 0;
+                    }
+                }
+                if (!all_digits || target_group <= 10000) {
+                    rpc_client_.send_private_msg(event.user_id, "✕ | QQ群号格式错误，请输入纯数字（或回复「取消」）");
+                    return true;
+                }
+                if (!is_bot_in_group(target_group)) {
+                    rpc_client_.send_private_msg(event.user_id, "✕ | 机器人未入群，无法将该群设为单群模式保留群（请重新输入群号或回复「取消」）");
+                    return true;
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(shares_mutex_);
+                    pending_single_modes_.erase(event.user_id);
+                }
+                db_.set_single_group_id(target_group);
+                db_.set_single_group_mode(true);
+                rpc_client_.send_private_msg(event.user_id,
+                    "➥ | 已切换至单群模式，仅保留群 " + std::to_string(target_group) + " 使用（私聊指令无需群号，已停用 /共享账号）");
+                return true;
+            }
+        }
+    }
+
     // 1. 取消正在进行的扫码登录
     if (text == "取消" || text == "/取消" || text == ".取消" || text == "cancel" || text == "/cancel") {
         if (qr_session_ && qr_session_->user_id == event.user_id) {
@@ -1749,6 +1821,8 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
     bool is_admin_cmd = (text == "/管理员" || text == ".管理员" || text == "/admin" || text == ".admin" ||
                          text.rfind("/管理员", 0) == 0 || text.rfind(".管理员", 0) == 0 ||
                          text.rfind("/admin", 0) == 0 || text.rfind(".admin", 0) == 0);
+    bool is_single_mode_cmd = (text == "/单群模式" || text == ".单群模式");
+    bool is_multi_mode_cmd = (text == "/多群模式" || text == ".多群模式");
     bool is_share_cmd = (text == "/共享账号" || text == ".共享账号" ||
                          text.rfind("/共享账号", 0) == 0 || text.rfind(".共享账号", 0) == 0);
     bool is_login_cmd = (text == "/登录" || text == ".登录" || text == "/login" || text == ".login" ||
@@ -1770,17 +1844,53 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
                           text.rfind("/logout", 0) == 0 || text.rfind(".logout", 0) == 0);
 
     // 若不是本模块支持的私聊指令，直接放行
-    if (!is_admin_cmd && !is_share_cmd && !is_login_cmd && !is_status_cmd && !is_logout_cmd) {
+    if (!is_admin_cmd && !is_single_mode_cmd && !is_multi_mode_cmd && !is_share_cmd && !is_login_cmd && !is_status_cmd && !is_logout_cmd) {
         return false;
     }
 
     // 2. 超级管理员首登机制：若当前数据库无任何管理员，首位发送 /登录 或 /管理员 的私聊用户静默成为初始超级管理员
     bool has_admins = db_.has_any_admin();
-    if (!has_admins && (is_admin_cmd || is_login_cmd || is_share_cmd)) {
+    if (!has_admins && (is_admin_cmd || is_single_mode_cmd || is_multi_mode_cmd || is_login_cmd || is_share_cmd)) {
         db_.add_admin(event.user_id);
     }
 
     bool is_admin = db_.is_admin(event.user_id);
+    bool single_mode = db_.is_single_group_mode();
+
+    // 2.5 模式切换命令：/单群模式 与 /多群模式 (仅管理员在私聊触发)
+    if (is_single_mode_cmd) {
+        if (!is_admin) {
+            rpc_client_.send_private_msg(event.user_id, "✕ | 权限不足");
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(shares_mutex_);
+            pending_single_modes_[event.user_id] = PendingSingleModeConfirm{
+                .expire_at = std::chrono::steady_clock::now() + std::chrono::seconds(60)
+            };
+        }
+        rpc_client_.send_private_msg(event.user_id, "𝐢 | 请输入要保留使用的 QQ 群号（回复「取消」可中止）");
+        return true;
+    }
+
+    if (is_multi_mode_cmd) {
+        if (!is_admin) {
+            rpc_client_.send_private_msg(event.user_id, "✕ | 权限不足");
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(shares_mutex_);
+            pending_single_modes_.erase(event.user_id);
+        }
+        if (!single_mode) {
+            rpc_client_.send_private_msg(event.user_id, "𝐢 | 当前已处于多群模式");
+            return true;
+        }
+        db_.set_single_group_mode(false);
+        rpc_client_.send_private_msg(event.user_id,
+            "➥ | 已切换至多群模式（分群绑定账号，私聊指令需指定群号，已启用 /共享账号）");
+        return true;
+    }
 
     // 3. 管理员命令：/管理员 或 /admin
     if (is_admin_cmd) {
@@ -1860,22 +1970,41 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
             }
             return true;
         } else {
-            std::string help = "┏管理员指令帮助━\n";
+            int64_t bound_gid = db_.get_single_group_id();
+            std::string mode_desc;
+            if (single_mode) {
+                mode_desc = bound_gid > 0 ? ("单群模式，保留群 " + std::to_string(bound_gid)) : "单群模式，未绑定群号";
+            } else {
+                mode_desc = "多群模式";
+            }
+            std::string help = "┏管理员指令帮助（当前：" + mode_desc + "）━\n";
+            help += "┃• /单群模式 / /多群模式 - 切换运行模式\n";
             help += "┃• /管理员 列表 - 查看管理员名单\n";
             help += "┃• /管理员 添加 <QQ> - 添加管理员\n";
             help += "┃• /管理员 删除 <QQ> - 移除管理员\n";
-            help += "┃• /登录 <QQ群号> - 扫码为指定群登录网易云\n";
-            help += "┃• /登录 <QQ群号> <Cookie> - 导入Cookie凭据\n";
-            help += "┃• /账号状态 <QQ群号> - 查看群网易云登录态\n";
-            help += "┃• /退出登录 <QQ群号> - 退出群网易云登录\n";
-            help += "┃• /共享账号 <dest群> <src群> - 跨群共享账号";
+            if (single_mode) {
+                help += "┃• /登录 - 扫码登录保留群网易云账号\n";
+                help += "┃• /登录 <Cookie> - 导入保留群Cookie凭据\n";
+                help += "┃• /账号状态 - 查看网易云登录态\n";
+                help += "┃• /退出登录 - 退出网易云登录";
+            } else {
+                help += "┃• /登录 <QQ群号> - 扫码为指定群登录网易云\n";
+                help += "┃• /登录 <QQ群号> <Cookie> - 导入Cookie凭据\n";
+                help += "┃• /账号状态 <QQ群号> - 查看群网易云登录态\n";
+                help += "┃• /退出登录 <QQ群号> - 退出群网易云登录\n";
+                help += "┃• /共享账号 <dest群> <src群> - 跨群共享账号";
+            }
             rpc_client_.send_private_msg(event.user_id, help);
             return true;
         }
     }
 
-    // 4. 共享账号命令：/共享账号 <dest群号> <src群号>
+    // 4. 共享账号命令：/共享账号 <dest群号> <src群号> (仅多群模式可用)
     if (is_share_cmd) {
+        if (single_mode) {
+            rpc_client_.send_private_msg(event.user_id, "✕ | 当前为单群模式，已停用 /共享账号 指令（如需使用请先发送 /多群模式 切换）");
+            return true;
+        }
         if (!is_admin) {
             rpc_client_.send_private_msg(event.user_id, "✕ | 权限不足：仅限管理员配置账号共享");
             return true;
@@ -1961,7 +2090,9 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
         return true;
     }
 
-    // 5. 扫码登录或直接导入 Cookie 命令：/登录 <QQ群号> [Cookie]
+    // 5. 扫码登录或直接导入 Cookie 命令：
+    //    - 单群模式：/登录 [Cookie]
+    //    - 多群模式：/登录 <QQ群号> [Cookie]
     if (is_login_cmd) {
         if (!is_admin) {
             rpc_client_.send_private_msg(event.user_id, "✕ | 权限不足：仅限管理员登录网易云音乐账号，如需授权请联系管理员");
@@ -1980,35 +2111,47 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
             }
         }
 
-        if (full_arg.empty()) {
-            rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/登录 <QQ群号> [Cookie]");
-            return true;
-        }
-
-        std::istringstream iss(full_arg);
-        std::string group_str;
-        iss >> group_str;
-
         int64_t target_group = 0;
-        try {
-            target_group = std::stoll(group_str);
-        } catch (...) {
-            rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/登录 <QQ群号> [Cookie]");
-            return true;
-        }
+        std::string cookie_arg;
 
-        if (target_group <= 10000) {
-            rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/登录 <QQ群号> [Cookie]");
-            return true;
-        }
+        if (single_mode) {
+            target_group = db_.get_single_group_id();
+            if (target_group <= 0) {
+                rpc_client_.send_private_msg(event.user_id, "✕ | 当前处于单群模式但尚未绑定保留群号，请先发送 /单群模式 设置群号");
+                return true;
+            }
+            // 单群模式：无需提供群号，参数直接作为可选 Cookie
+            cookie_arg = full_arg;
+        } else {
+            if (full_arg.empty()) {
+                rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/登录 <QQ群号> [Cookie]");
+                return true;
+            }
 
-        // 机器人先判断自己是否在这个群里
-        if (!is_bot_in_group(target_group)) {
-            rpc_client_.send_private_msg(event.user_id, "✕ | 机器人未入群不可为该群添加网易云账号");
-            return true;
-        }
+            std::istringstream iss(full_arg);
+            std::string group_str;
+            iss >> group_str;
 
-        std::string cookie_arg = trim(full_arg.substr(group_str.size()));
+            try {
+                target_group = std::stoll(group_str);
+            } catch (...) {
+                rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/登录 <QQ群号> [Cookie]");
+                return true;
+            }
+
+            if (target_group <= 10000) {
+                rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/登录 <QQ群号> [Cookie]");
+                return true;
+            }
+
+            // 机器人先判断自己是否在这个群里
+            if (!is_bot_in_group(target_group)) {
+                rpc_client_.send_private_msg(event.user_id, "✕ | 机器人未入群不可为该群添加网易云账号");
+                return true;
+            }
+
+            cookie_arg = trim(full_arg.substr(group_str.size()));
+        }
 
         if (!cookie_arg.empty()) {
             if (cookie_arg.find("MUSIC_U") != std::string::npos) {
@@ -2062,7 +2205,9 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
                     msg += "当前账号：" + status.nickname + "（UID：" + std::to_string(status.user_id) + "）\n";
                     msg += vip_str;
                     rpc_client_.send_private_msg(event.user_id, msg);
-                    std::cout << "[MusicModule] Admin UID " << event.user_id << " imported valid NetEase cookie for group " << target_group << " (User: " << status.nickname << ", UID: " << status.user_id << ", VIP: " << (status.is_vip ? "YES" : "NO") << ")." << std::endl;
+                    std::cout << "[MusicModule] Admin UID " << event.user_id << " imported valid NetEase cookie for group "
+                              << target_group
+                              << " (User: " << status.nickname << ", UID: " << status.user_id << ", VIP: " << (status.is_vip ? "YES" : "NO") << ")." << std::endl;
                 } else {
                     std::string msg = "登录失败！\n";
                     msg += "原因：该 Cookie 凭据未通过网易云服务器鉴权 (account: null)\n";
@@ -2084,43 +2229,56 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
         return true;
     }
 
-    // 6. 账号状态查询命令：/账号状态 <QQ群号>
+    // 6. 账号状态查询命令：
+    //    - 单群模式：/账号状态
+    //    - 多群模式：/账号状态 <QQ群号>
     if (is_status_cmd) {
-        std::string sub_arg;
-        const std::vector<std::string> prefixes = {
-            "/账号状态", ".账号状态", "/登录状态", ".登录状态", "/status", ".status"
-        };
-        for (const auto& prefix : prefixes) {
-            if (text.rfind(prefix, 0) == 0) {
-                sub_arg = trim(text.substr(prefix.size()));
-                break;
+        std::optional<GroupNeteaseAccount> acc_opt;
+        if (single_mode) {
+            int64_t target_group = db_.get_single_group_id();
+            if (target_group <= 0) {
+                rpc_client_.send_private_msg(event.user_id, "✕ | 当前处于单群模式但尚未绑定保留群号，请先发送 /单群模式 设置群号");
+                return true;
             }
+            acc_opt = db_.get_group_netease_account(target_group);
+        } else {
+            std::string sub_arg;
+            const std::vector<std::string> prefixes = {
+                "/账号状态", ".账号状态", "/登录状态", ".登录状态", "/status", ".status"
+            };
+            for (const auto& prefix : prefixes) {
+                if (text.rfind(prefix, 0) == 0) {
+                    sub_arg = trim(text.substr(prefix.size()));
+                    break;
+                }
+            }
+
+            if (sub_arg.empty()) {
+                rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/账号状态 <QQ群号>");
+                return true;
+            }
+
+            int64_t target_group = 0;
+            try {
+                target_group = std::stoll(sub_arg);
+            } catch (...) {
+                rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/账号状态 <QQ群号>");
+                return true;
+            }
+
+            if (target_group <= 10000) {
+                rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/账号状态 <QQ群号>");
+                return true;
+            }
+
+            if (!is_bot_in_group(target_group)) {
+                rpc_client_.send_private_msg(event.user_id, "✕ | 机器人未入群不可为该群添加网易云账号");
+                return true;
+            }
+
+            acc_opt = db_.get_group_netease_account(target_group);
         }
 
-        if (sub_arg.empty()) {
-            rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/账号状态 <QQ群号>");
-            return true;
-        }
-
-        int64_t target_group = 0;
-        try {
-            target_group = std::stoll(sub_arg);
-        } catch (...) {
-            rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/账号状态 <QQ群号>");
-            return true;
-        }
-
-        if (target_group <= 10000) {
-            rpc_client_.send_private_msg(event.user_id, "𝐢 | 用法：/账号状态 <QQ群号>");
-            return true;
-        }
-
-        if (!is_bot_in_group(target_group)) {
-            rpc_client_.send_private_msg(event.user_id, "✕ | 机器人未入群不可为该群添加网易云账号");
-            return true;
-        }
-
-        auto acc_opt = db_.get_group_netease_account(target_group);
         std::string cookie = acc_opt.has_value() ? acc_opt->cookie : "";
         if (cookie.empty() || cookie.find("MUSIC_U") == std::string::npos) {
             rpc_client_.send_private_msg(event.user_id, "登录态：未登录\n➫ 请管理员私聊机器人登录账号进行授权");
@@ -2140,10 +2298,25 @@ bool MusicModule::handle_private_message(const bot::protocol::PrivateMessageEven
         return true;
     }
 
-    // 7. 退出登录命令：/退出登录 <QQ群号>
+    // 7. 退出登录命令：
+    //    - 单群模式：/退出登录
+    //    - 多群模式：/退出登录 <QQ群号>
     if (is_logout_cmd) {
         if (!is_admin) {
             rpc_client_.send_private_msg(event.user_id, "✕ | 权限不足：仅限管理员执行该操作");
+            return true;
+        }
+
+        if (single_mode) {
+            int64_t target_group = db_.get_single_group_id();
+            if (target_group <= 0) {
+                rpc_client_.send_private_msg(event.user_id, "✕ | 当前处于单群模式但尚未绑定保留群号，请先发送 /单群模式 设置群号");
+                return true;
+            }
+            db_.clear_group_netease_account(target_group);
+            db_.set_config("netease_cookie", "");
+            netease_->set_cookie("");
+            rpc_client_.send_private_msg(event.user_id, "➥ | 已清除网易云账号登录凭据并退出登录");
             return true;
         }
 
